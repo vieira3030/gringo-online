@@ -275,6 +275,7 @@ function view(room, me) {
       sid: p.connected ? p.socketId : null,
       voice: !!p.voice,
       muted: !!p.muted,
+      cam: !!p.cam,
       typing: !!(p.typingUntil && p.typingUntil > Date.now()),
       hand: p.hand.map((c, s) => {
         if (c === null) return null;
@@ -333,6 +334,7 @@ io.on('connection', (socket) => {
       p.socketId = socket.id;
       p.voice = false;
       p.muted = false;
+      p.cam = false;
       if (!p.connected) event(room, 'join', `${p.name} voltou a ligar-se.`);
       p.connected = true;
     } else {
@@ -640,6 +642,7 @@ io.on('connection', (socket) => {
     if (!c) return cb({ error: 'Sem sala.' });
     c.p.voice = true;
     c.p.muted = false;
+    c.p.cam = false;
     socket.data.voice = true;
     // Quem já está na voz fica à espera; quem chega liga a todos
     const peers = c.room.players
@@ -666,6 +669,14 @@ io.on('connection', (socket) => {
     broadcast(c.room);
   });
 
+  // Câmara: só quem está na voz (o vídeo viaja nas mesmas ligações do áudio)
+  socket.on('voz:cam', (on) => {
+    const c = voiceCtx();
+    if (!c || !c.p.voice) return;
+    c.p.cam = !!on;
+    broadcast(c.room);
+  });
+
   socket.on('voz:sair', () => {
     const c = voiceCtx();
     if (!socket.data.voice) return;
@@ -674,6 +685,7 @@ io.on('connection', (socket) => {
     if (c) {
       c.p.voice = false;
       c.p.muted = false;
+      c.p.cam = false;
       broadcast(c.room);
     }
   });
@@ -689,6 +701,7 @@ io.on('connection', (socket) => {
     if (p.socketId !== socket.id) return; // já voltou noutra ligação
     p.voice = false;
     p.muted = false;
+    p.cam = false;
 
     if (room.phase === 'lobby') {
       room.players.splice(idx, 1);

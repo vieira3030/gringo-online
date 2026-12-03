@@ -64,6 +64,8 @@ Carrega no microfone 🎙️ no topo para entrar na conversa de voz. Os jogadore
 - Carrega outra vez no microfone (ou na tecla **M**) para silenciar. O **✕** sai da voz.
 - Quem está na voz tem um 🎙️ ao pé do avatar (🔇 se estiver silenciado). Quem está a falar fica com um anel verde.
 - Usa **auriculares**, senão há eco.
+- **Câmara 📷:** quem está na voz pode ligar a câmara com o botão 📷 (aparece ao lado do microfone). As câmaras aparecem no topo da barra lateral, só para quem está na voz. Sair da voz desliga a câmara.
+- O vídeo é pequeno de propósito (320×240, 15 imagens por segundo, cerca de 200 kbps por pessoa) para não pesar no upload de quem joga em casa. Com 6 pessoas, cada um envia 5 vídeos, por isso convém ligar a câmara só a quem quer.
 - **O microfone só funciona em HTTPS ou em `localhost`.** Pelo endereço do Render (https) está tudo bem. Na rede local, com `http://192.168.x.x:3000`, o browser recusa o microfone e a voz não arranca (o jogo e o chat continuam a funcionar).
 - Em redes restritas (escolas, alguns dados móveis) a ligação direta pode falhar. Aí é preciso um servidor TURN. No Render, cria a variável de ambiente `ICE_SERVERS` com uma lista JSON, por exemplo:
 
