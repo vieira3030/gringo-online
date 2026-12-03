@@ -44,6 +44,7 @@
     <div id="matchProgress" class="match-progress hidden"></div>
     <div id="conn" class="conn ok" title="Ligado ao servidor"><i></i><span>Ligado</span></div>
     <button id="micBtn" class="icon-btn mic-btn" title="Ativar voz">🎙️</button>
+    <button id="camBtn" class="icon-btn cam-btn hidden" title="Ligar câmara">📷</button>
     <button id="micOffBtn" class="icon-btn mic-off hidden" title="Sair da voz">✕</button>
     <button id="soundBtn" class="icon-btn" title="Som"></button>
     <button class="icon-btn" data-open-rules title="Regras">?</button>
@@ -90,6 +91,7 @@
     </main>
 
     <aside class="sidebar">
+      <div id="videoDock" class="video-dock hidden"></div>
       <div class="panel">
         <div class="panel-title">Classificação</div>
         <div id="scoreList" class="score-list"></div>
@@ -149,7 +151,7 @@
     <div class="rule"><div class="rule-ico">📣</div><div><b>Gringo</b><br>Na tua vez, em vez de jogar. As tuas cartas ficam bloqueadas, os outros jogam mais uma vez e mostram-se todas as cartas.</div></div>
     <div class="rule"><div class="rule-ico">🚫</div><div><b>Sem cartas</b><br>Se alguém ficar sem cartas, contam-se os pontos (por defeito os outros ainda jogam mais uma vez; o anfitrião pode mudar).</div></div>
     <div class="rule"><div class="rule-ico">🏁</div><div><b>Fim do jogo</b><br>O anfitrião escolhe quantas rondas se jogam (1 a 20, ou sem limite). Ganha quem tiver menos pontos somados no fim.</div></div>
-    <div class="rule"><div class="rule-ico">🎙️</div><div><b>Voz</b><br>Carrega no microfone em cima para falar com os outros. Carrega outra vez (ou na tecla <b>M</b>) para silenciar. O ✕ sai da voz. Usa auriculares para não haver eco.</div></div>
+    <div class="rule"><div class="rule-ico">🎙️</div><div><b>Voz</b><br>Carrega no microfone em cima para falar com os outros. Carrega outra vez (ou na tecla <b>M</b>) para silenciar. O ✕ sai da voz. Usa auriculares para não haver eco. Quem estiver na voz pode ligar a câmara com o botão 📷 (só os outros jogadores na voz a veem).</div></div>
     <div class="rule"><div class="rule-ico">💬</div><div><b>Chat</b><br>Fala com os outros jogadores no separador <b>Chat</b>, à direita. Há emojis e frases rápidas, e a mensagem aparece num balão por cima de quem a escreveu.</div></div>
   </div>
   <div class="values-row">

@@ -434,3 +434,20 @@ input:focus { border-color: var(--gold); }
 }
 .seat-head .avatar.voice-muted::after, .lobby-player .avatar.voice-muted::after { content: '🔇'; }
 .avatar.speaking { box-shadow: 0 0 0 3px var(--green), 0 0 14px rgba(61,220,132,.7); }
+
+/* ---------- Câmara ---------- */
+.cam-btn.on { background: rgba(61,220,132,.18); border-color: var(--green); }
+.video-dock { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.video-dock.hidden { display: none; }
+.vtile {
+  position: relative; aspect-ratio: 4 / 3; border-radius: 12px; overflow: hidden; background: #0c1411;
+  border: 1px solid var(--panel-b);
+}
+.vtile video { width: 100%; height: 100%; object-fit: cover; display: block; background: #0c1411; }
+.vtile.me video { transform: scaleX(-1); }
+.vtile .vname {
+  position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 700 11px 'Inter'; padding: 2px 7px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff;
+}
+.vtile .vmute { position: absolute; right: 6px; top: 6px; font-size: 12px; background: rgba(0,0,0,.55); border-radius: 6px; padding: 1px 4px; }
+.vtile.speaking { box-shadow: 0 0 0 3px var(--green), 0 0 14px rgba(61,220,132,.6); }

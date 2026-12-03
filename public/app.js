@@ -225,6 +225,8 @@ const Voice = (() => {
   const meters = new Map();  // 'me' | socketId -> { an, buf, last }
   const speaking = new Set();
   let box = null;
+  let camTrack = null;     // a minha câmara (null = desligada)
+  const tiles = new Map(); // 'me' | socketId -> elemento do vídeo (persistem entre renders)
 
   const nameOf = (sid) => {
     const p = S && S.players.find((x) => x.sid === sid);
@@ -261,7 +263,11 @@ const Voice = (() => {
     btnEl.classList.toggle('muted', active && muted);
     btnEl.title = !active ? 'Ativar voz' : muted ? 'Voz silenciada (clica para falar)' : 'A falar (clica para silenciar)';
     $('micOffBtn').classList.toggle('hidden', !active);
+    $('camBtn').classList.toggle('hidden', !active);
+    $('camBtn').classList.toggle('on', !!camTrack);
+    $('camBtn').title = camTrack ? 'Desligar câmara' : 'Ligar câmara';
     if (!S) return;
+    renderDock();
     document.querySelectorAll('.seat-head .avatar[data-pi], .lobby-player .avatar[data-pi], .score-row .avatar[data-pi]').forEach((a) => {
       const p = S.players[+a.dataset.pi];
       if (!p) return;
@@ -272,6 +278,92 @@ const Voice = (() => {
     });
   }
 
+  // ---- Câmaras: os <video> são criados uma vez e nunca movidos (mover um vídeo pausa-o) ----
+  function removeTile(key) {
+    const t = tiles.get(key);
+    if (!t) return;
+    tiles.delete(key);
+    t.video.srcObject = null;
+    t.el.remove();
+  }
+
+  function renderDock() {
+    const dock = $('videoDock');
+    const want = new Map(); // chave -> { stream, name, muted }
+    S.players.forEach((p, i) => {
+      if (!p.voice || !p.cam) return;
+      if (i === S.me) {
+        if (camTrack) want.set('me', { stream: camStream(), name: p.name + ' (tu)', muted: p.muted, me: true });
+      } else {
+        const peer = p.sid && peers.get(p.sid);
+        if (peer && peer.stream && peer.stream.getVideoTracks().length) {
+          want.set(p.sid, { stream: peer.stream, name: p.name, muted: p.muted });
+        }
+      }
+    });
+    [...tiles.keys()].forEach((k) => { if (!want.has(k)) removeTile(k); });
+    want.forEach((w, key) => {
+      let t = tiles.get(key);
+      if (!t) {
+        const el = document.createElement('div');
+        el.className = 'vtile' + (w.me ? ' me' : '');
+        const video = document.createElement('video');
+        video.autoplay = true;
+        video.muted = true;      // o som sai pelo <audio>; aqui só interessa a imagem
+        video.playsInline = true;
+        el.appendChild(video);
+        el.appendChild(Object.assign(document.createElement('span'), { className: 'vname' }));
+        el.appendChild(Object.assign(document.createElement('span'), { className: 'vmute', textContent: '🔇' }));
+        t = { el, video, key };
+        tiles.set(key, t);
+        dock.appendChild(el);
+      }
+      if (t.video.srcObject !== w.stream) { t.video.srcObject = w.stream; t.video.play().catch(() => {}); }
+      t.el.querySelector('.vname').textContent = w.name;
+      t.el.querySelector('.vmute').style.display = w.muted ? '' : 'none';
+      t.el.classList.toggle('speaking', speaking.has(key) && !w.muted);
+    });
+    dock.classList.toggle('hidden', want.size === 0);
+  }
+
+  let myCamStream = null;
+  const camStream = () => (myCamStream && myCamStream.getVideoTracks()[0] === camTrack ? myCamStream : (myCamStream = new MediaStream([camTrack])));
+
+  async function camOn() {
+    if (!active || camTrack) return;
+    $('camBtn').classList.add('busy');
+    try {
+      const vs = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 15, max: 20 } },
+      });
+      camTrack = vs.getVideoTracks()[0];
+    } catch (e) {
+      $('camBtn').classList.remove('busy');
+      toast(e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')
+        ? 'O browser bloqueou a câmara. Permite-a no cadeado ao lado do endereço.'
+        : e && e.name === 'NotFoundError' ? 'Não encontrei nenhuma câmara.' : 'Não consegui abrir a câmara.', 'error', '📷');
+      return;
+    }
+    $('camBtn').classList.remove('busy');
+    camTrack.onended = () => camOff(); // alguém desligou a câmara no sistema
+    peers.forEach((peer) => setCam(peer, camTrack));
+    socket.emit('voz:cam', true);
+    paint();
+  }
+
+  function camOff(tell = true) {
+    if (!camTrack) return;
+    const t = camTrack;
+    camTrack = null;
+    t.onended = null;
+    t.stop();
+    myCamStream = null;
+    peers.forEach((peer) => setCam(peer, null));
+    if (tell && active) socket.emit('voz:cam', false);
+    removeTile('me');
+    paint();
+  }
+
   function closePeer(sid) {
     const peer = peers.get(sid);
     if (!peer) return;
@@ -280,25 +372,56 @@ const Voice = (() => {
     if (peer.audio) { peer.audio.srcObject = null; peer.audio.remove(); }
     meters.delete(sid);
     speaking.delete(sid);
+    removeTile(sid);
   }
 
-  function makePeer(sid) {
+  // Vídeo pequeno e leve: com até 5 ligações, o upload de quem joga em casa agradece
+  function limitVideo(peer) {
+    try {
+      const prm = peer.vsender.getParameters();
+      if (!prm.encodings || !prm.encodings.length) prm.encodings = [{}];
+      prm.encodings[0].maxBitrate = 200000;
+      prm.encodings[0].maxFramerate = 15;
+      peer.vsender.setParameters(prm).catch(() => {});
+    } catch (e) { /* ainda sem negociação: tenta-se de novo quando ligar */ }
+  }
+
+  // Põe (ou tira, com null) a minha câmara numa ligação
+  function setCam(peer, track) {
+    if (!peer.vsender) return;
+    peer.vsender.replaceTrack(track).then(() => { if (track) limitVideo(peer); }).catch(() => {});
+  }
+
+  function makePeer(sid, initiator) {
     const pc = new RTCPeerConnection({ iceServers: ice });
     const peer = { pc, audio: null, q: Promise.resolve() };
     peers.set(sid, peer);
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+    // Linha de vídeo sempre presente: ligar/desligar a câmara é só trocar a faixa (sem renegociar).
+    // Quem oferece cria-a aqui; quem responde apanha a que vem na oferta (ver 'voz:sinal').
+    if (initiator) {
+      peer.vsender = pc.addTransceiver('video', { direction: 'sendrecv', streams: [stream] }).sender;
+      if (camTrack) setCam(peer, camTrack);
+    }
     pc.onicecandidate = (e) => { if (e.candidate) signal(sid, { c: e.candidate }); };
     pc.ontrack = (e) => {
-      if (peer.audio) return;
-      const a = document.createElement('audio');
-      a.autoplay = true;
-      a.srcObject = e.streams[0];
-      box.appendChild(a);
-      a.play().catch(() => {});
-      peer.audio = a;
-      meter(sid, e.streams[0]);
+      // O áudio e o vídeo do mesmo jogador chegam no mesmo "stream"
+      let ms = e.streams[0];
+      if (!ms) { ms = peer.stream || (peer.stream = new MediaStream()); ms.addTrack(e.track); }
+      peer.stream = ms;
+      if (e.track.kind === 'audio' && !peer.audio) {
+        const a = document.createElement('audio');
+        a.autoplay = true;
+        a.srcObject = ms;
+        box.appendChild(a);
+        a.play().catch(() => {});
+        peer.audio = a;
+        meter(sid, ms);
+      }
+      paint();
     };
     pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected' && camTrack) limitVideo(peer);
       if (pc.connectionState === 'failed' && peers.get(sid) === peer) {
         toast(`Não foi possível ligar a voz com ${nameOf(sid)}. A rede pode estar a bloquear (falta um servidor TURN).`, 'error', '🎙️');
         closePeer(sid);
@@ -312,7 +435,7 @@ const Voice = (() => {
     let peer = peers.get(from);
     if (data.sdp && data.sdp.type === 'offer') {
       if (peer) closePeer(from); // oferta nova: recomeçar limpo
-      peer = makePeer(from);
+      peer = makePeer(from, false);
     }
     if (!peer) return;
     // As mensagens são tratadas por ordem (as "candidatas" podem chegar enquanto se negocia)
@@ -321,6 +444,14 @@ const Voice = (() => {
         if (data.sdp) {
           await peer.pc.setRemoteDescription(data.sdp);
           if (data.sdp.type === 'offer') {
+            // O vídeo que veio na oferta passa a ser também de envio (por defeito era só de receção)
+            const tr = peer.pc.getTransceivers().find((t) => t.receiver.track.kind === 'video');
+            if (tr) {
+              tr.direction = 'sendrecv';
+              try { tr.sender.setStreams(stream); } catch (e) { /* browsers antigos: o vídeo chega sem stream e trata-se no ontrack */ }
+              peer.vsender = tr.sender;
+              if (camTrack) setCam(peer, camTrack);
+            }
             const ans = await peer.pc.createAnswer();
             await peer.pc.setLocalDescription(ans);
             signal(from, { sdp: peer.pc.localDescription });
@@ -339,9 +470,10 @@ const Voice = (() => {
       if (!res || res.error) { toast((res && res.error) || 'Não deu para entrar na voz.', 'error', '🎙️'); return leave(false); }
       ice = res.ice || [];
       if (muted) socket.emit('voz:mudo', true);
+      if (camTrack) socket.emit('voz:cam', true);
       for (const sid of res.peers) {
         try {
-          const peer = makePeer(sid);
+          const peer = makePeer(sid, true);
           const offer = await peer.pc.createOffer();
           await peer.pc.setLocalDescription(offer);
           signal(sid, { sdp: peer.pc.localDescription });
@@ -384,6 +516,7 @@ const Voice = (() => {
 
   function leave(tell = true) {
     if (tell && active) socket.emit('voz:sair');
+    camOff(false);
     active = false;
     muted = false;
     [...peers.keys()].forEach(closePeer);
@@ -412,6 +545,7 @@ const Voice = (() => {
   }
 
   $('micBtn').onclick = () => { Sound.play('click'); active ? setMuted(!muted) : start(); };
+  $('camBtn').onclick = () => { Sound.play('click'); camTrack ? camOff() : camOn(); };
   $('micOffBtn').onclick = () => { Sound.play('click'); leave(); };
   // Tecla M liga/desliga o silêncio (se não estiveres a escrever)
   document.addEventListener('keydown', (e) => {
