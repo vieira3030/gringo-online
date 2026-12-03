@@ -168,6 +168,7 @@ function join(code) {
     history.replaceState(null, '', '?sala=' + res.code);
     $('landing').classList.add('hidden');
     $('app').classList.remove('hidden');
+    if (Voice.active) Voice.rejoin(); // ligação nova ao servidor: refazer as chamadas
   });
 }
 $('createBtn').onclick = () => join('');
@@ -212,6 +213,218 @@ socket.on('state', (s) => {
 
 const act = (type, extra = {}) => { Sound.play('click'); socket.emit('action', { type, ...extra }); };
 
+/* ---------------- Voz (WebRTC, a voz vai direta entre browsers) ---------------- */
+const Voice = (() => {
+  let active = false;      // estou na voz
+  let muted = false;
+  let stream = null;       // o meu microfone
+  let ctx = null;          // AudioContext só para medir quem fala
+  let ice = [];
+  let pollTimer = null;
+  const peers = new Map();   // socketId -> { pc, audio, q }
+  const meters = new Map();  // 'me' | socketId -> { an, buf, last }
+  const speaking = new Set();
+  let box = null;
+
+  const nameOf = (sid) => {
+    const p = S && S.players.find((x) => x.sid === sid);
+    return p ? p.name : 'um jogador';
+  };
+  const signal = (to, data) => socket.emit('voz:sinal', { to, data });
+
+  function meter(key, ms) {
+    try {
+      const an = ctx.createAnalyser();
+      an.fftSize = 512;
+      ctx.createMediaStreamSource(ms).connect(an);
+      meters.set(key, { an, buf: new Uint8Array(an.fftSize), last: 0 });
+    } catch (e) { /* sem medidor: só não há anel verde */ }
+  }
+
+  function poll() {
+    const now = Date.now();
+    let changed = false;
+    meters.forEach((m, key) => {
+      m.an.getByteTimeDomainData(m.buf);
+      let sum = 0;
+      for (let i = 0; i < m.buf.length; i++) { const v = (m.buf[i] - 128) / 128; sum += v * v; }
+      if (Math.sqrt(sum / m.buf.length) > 0.03) m.last = now;
+      const on = now - m.last < 350 && !(key === 'me' && muted);
+      if (on !== speaking.has(key)) { on ? speaking.add(key) : speaking.delete(key); changed = true; }
+    });
+    if (changed) paint();
+  }
+
+  function paint() {
+    const btnEl = $('micBtn');
+    btnEl.classList.toggle('on', active && !muted);
+    btnEl.classList.toggle('muted', active && muted);
+    btnEl.title = !active ? 'Ativar voz' : muted ? 'Voz silenciada (clica para falar)' : 'A falar (clica para silenciar)';
+    $('micOffBtn').classList.toggle('hidden', !active);
+    if (!S) return;
+    document.querySelectorAll('.seat-head .avatar[data-pi], .lobby-player .avatar[data-pi], .score-row .avatar[data-pi]').forEach((a) => {
+      const p = S.players[+a.dataset.pi];
+      if (!p) return;
+      const isMe = +a.dataset.pi === S.me;
+      a.classList.toggle('has-voice', !!p.voice);
+      a.classList.toggle('voice-muted', !!p.voice && !!p.muted);
+      a.classList.toggle('speaking', !!p.voice && !p.muted && speaking.has(isMe ? 'me' : p.sid));
+    });
+  }
+
+  function closePeer(sid) {
+    const peer = peers.get(sid);
+    if (!peer) return;
+    peers.delete(sid);
+    try { peer.pc.close(); } catch (e) {}
+    if (peer.audio) { peer.audio.srcObject = null; peer.audio.remove(); }
+    meters.delete(sid);
+    speaking.delete(sid);
+  }
+
+  function makePeer(sid) {
+    const pc = new RTCPeerConnection({ iceServers: ice });
+    const peer = { pc, audio: null, q: Promise.resolve() };
+    peers.set(sid, peer);
+    stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+    pc.onicecandidate = (e) => { if (e.candidate) signal(sid, { c: e.candidate }); };
+    pc.ontrack = (e) => {
+      if (peer.audio) return;
+      const a = document.createElement('audio');
+      a.autoplay = true;
+      a.srcObject = e.streams[0];
+      box.appendChild(a);
+      a.play().catch(() => {});
+      peer.audio = a;
+      meter(sid, e.streams[0]);
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed' && peers.get(sid) === peer) {
+        toast(`Não foi possível ligar a voz com ${nameOf(sid)}. A rede pode estar a bloquear (falta um servidor TURN).`, 'error', '🎙️');
+        closePeer(sid);
+      }
+    };
+    return peer;
+  }
+
+  socket.on('voz:sinal', ({ from, data }) => {
+    if (!active || !data) return;
+    let peer = peers.get(from);
+    if (data.sdp && data.sdp.type === 'offer') {
+      if (peer) closePeer(from); // oferta nova: recomeçar limpo
+      peer = makePeer(from);
+    }
+    if (!peer) return;
+    // As mensagens são tratadas por ordem (as "candidatas" podem chegar enquanto se negocia)
+    peer.q = peer.q.then(async () => {
+      try {
+        if (data.sdp) {
+          await peer.pc.setRemoteDescription(data.sdp);
+          if (data.sdp.type === 'offer') {
+            const ans = await peer.pc.createAnswer();
+            await peer.pc.setLocalDescription(ans);
+            signal(from, { sdp: peer.pc.localDescription });
+          }
+        } else if (data.c) {
+          await peer.pc.addIceCandidate(data.c);
+        }
+      } catch (e) { console.warn('voz:', e); }
+    });
+  });
+  socket.on('voz:saiu', ({ from }) => closePeer(from));
+
+  function enter() {
+    // Quem chega liga a quem já lá está; os outros ficam à espera da oferta
+    socket.emit('voz:entrar', {}, async (res) => {
+      if (!res || res.error) { toast((res && res.error) || 'Não deu para entrar na voz.', 'error', '🎙️'); return leave(false); }
+      ice = res.ice || [];
+      if (muted) socket.emit('voz:mudo', true);
+      for (const sid of res.peers) {
+        try {
+          const peer = makePeer(sid);
+          const offer = await peer.pc.createOffer();
+          await peer.pc.setLocalDescription(offer);
+          signal(sid, { sdp: peer.pc.localDescription });
+        } catch (e) { console.warn('voz:', e); }
+      }
+    });
+  }
+
+  async function start() {
+    if (active || !joined) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast('O microfone só funciona em HTTPS (ou em localhost). Abre o jogo pelo endereço https do Render.', 'error', '🎙️');
+      return;
+    }
+    $('micBtn').classList.add('busy');
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch (e) {
+      $('micBtn').classList.remove('busy');
+      const msg = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')
+        ? 'O browser bloqueou o microfone. Permite-o no cadeado ao lado do endereço.'
+        : e && e.name === 'NotFoundError' ? 'Não encontrei nenhum microfone.' : 'Não consegui abrir o microfone.';
+      toast(msg, 'error', '🎙️');
+      return;
+    }
+    $('micBtn').classList.remove('busy');
+    ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+    if (ctx.state === 'suspended') ctx.resume();
+    box = box || document.body.appendChild(Object.assign(document.createElement('div'), { hidden: true }));
+    active = true;
+    muted = false;
+    meter('me', stream);
+    pollTimer = setInterval(poll, 120);
+    enter();
+    paint();
+    toast('Voz ligada. Usa auriculares para não haver eco.', 'success', '🎙️');
+  }
+
+  function leave(tell = true) {
+    if (tell && active) socket.emit('voz:sair');
+    active = false;
+    muted = false;
+    [...peers.keys()].forEach(closePeer);
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    stream = null;
+    meters.clear();
+    speaking.clear();
+    clearInterval(pollTimer);
+    pollTimer = null;
+    paint();
+  }
+
+  function setMuted(m) {
+    if (!active) return;
+    muted = m;
+    stream.getAudioTracks().forEach((t) => { t.enabled = !muted; });
+    socket.emit('voz:mudo', muted);
+    if (muted) speaking.delete('me');
+    paint();
+  }
+
+  // Ligação nova ao servidor (religou): as chamadas antigas morreram, refazem-se
+  function rejoin() {
+    [...peers.keys()].forEach(closePeer);
+    enter();
+  }
+
+  $('micBtn').onclick = () => { Sound.play('click'); active ? setMuted(!muted) : start(); };
+  $('micOffBtn').onclick = () => { Sound.play('click'); leave(); };
+  // Tecla M liga/desliga o silêncio (se não estiveres a escrever)
+  document.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() !== 'm' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    const t = document.activeElement;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    if (active) setMuted(!muted);
+  });
+  window.addEventListener('pagehide', () => { if (active) leave(); });
+
+  return { get active() { return active; }, paint, rejoin };
+})();
+
 /* ---------------- Ajudantes ---------------- */
 function esc(t) {
   return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -231,6 +444,7 @@ function btn(label, onClick, cls = 'secondary', disabled = false) {
 function avatar(i, name) {
   const a = el('div', 'avatar', esc((name || '?')[0].toUpperCase()));
   a.style.background = avatarColor(i);
+  a.dataset.pi = i;
   return a;
 }
 const isRed = (c) => c.suit === '♥' || c.suit === '♦';
@@ -451,6 +665,7 @@ function render() {
     gb.classList.remove('hidden');
     gb.textContent = `📣 ${s.players[s.gringoBy].name} disse ${s.autogringo ? 'AUTOGRINGO' : 'GRINGO'} · faltam ${s.finalTurnsLeft} jogada(s)`;
   } else gb.classList.add('hidden');
+  Voice.paint();
 }
 
 function renderLobby() {
@@ -652,6 +867,7 @@ function renderMySeat() {
   const av = $('myAvatar');
   av.textContent = (me.name[0] || '?').toUpperCase();
   av.style.background = avatarColor(s.me);
+  av.dataset.pi = s.me;
   $('myName').textContent = me.name + ' (tu)';
   const n = me.hand.filter(Boolean).length;
   $('mySub').textContent = `${me.total} pts no total · ${n} carta${n === 1 ? '' : 's'}`;

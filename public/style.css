@@ -416,3 +416,21 @@ input:focus { border-color: var(--gold); }
   0% { transform: translate(40px, -150px) rotate(25deg) scale(.7); opacity: 0; }
   100% { transform: none; opacity: 1; }
 }
+
+/* ---------- Voz ---------- */
+.mic-btn { position: relative; }
+.mic-btn.on { background: rgba(61,220,132,.18); border-color: var(--green); }
+.mic-btn.muted { background: rgba(229,72,77,.18); border-color: var(--red); }
+.mic-btn.muted::after {
+  content: ''; position: absolute; left: 7px; right: 7px; top: 50%; height: 3px; border-radius: 2px;
+  background: var(--red); transform: rotate(-40deg); box-shadow: 0 0 0 1px rgba(0,0,0,.35);
+}
+.mic-btn.busy { opacity: .5; pointer-events: none; }
+.mic-off { color: var(--muted); }
+.avatar { position: relative; }
+.seat-head .avatar.has-voice::after, .lobby-player .avatar.has-voice::after {
+  content: '🎙️'; position: absolute; right: -6px; bottom: -6px; font-size: 11px; line-height: 1;
+  background: #1b2420; border-radius: 50%; padding: 2px; box-shadow: 0 0 0 1px rgba(255,255,255,.18);
+}
+.seat-head .avatar.voice-muted::after, .lobby-player .avatar.voice-muted::after { content: '🔇'; }
+.avatar.speaking { box-shadow: 0 0 0 3px var(--green), 0 0 14px rgba(61,220,132,.7); }
