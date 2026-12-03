@@ -14,6 +14,11 @@ let jSel = { mine: null, other: null }; // seleção do poder do Valete
 let coverSel = null;   // carta de outro jogador escolhida para cobrir a mesa
 let coverKey = '';
 let lastFxId = 0;
+let sideTab = 'log';      // separador visível: 'log' ou 'chat'
+let unread = 0;           // mensagens de chat por ler
+let lastChatLen = 0;
+let bubbles = {};         // última mensagem de cada jogador, para o balão
+let matchShownRound = -1;
 let lastPendingKey = '';
 let resultsShownRound = 0;
 
@@ -22,7 +27,7 @@ const avatarColor = (i) => COLORS[i % COLORS.length];
 const LOG_ICON = {
   join: '👋', leave: '🚪', start: '🃏', turn: '▶️', draw: '🂠', swap: '🔁', discard: '⬇️', double: '🃏',
   snap: '⚡', steal: '🎯', fail: '❌', gringo: '📣', auto: '🏁', power: '✨', peek: '👁', jswap: '🔀', kswap: '👑',
-  end: '🏆', info: 'ℹ️',
+  end: '🏆', info: 'ℹ️', match: '👑',
 };
 const POWER_NAME = { Q: 'Dama', J: 'Valete', K: 'Rei' };
 
@@ -74,6 +79,45 @@ $('soundBtn').onclick = () => {
   Sound.play('click');
 };
 renderSoundBtn();
+
+/* ---------------- Chat ---------------- */
+const QUICK = ['👍', '😂', '😱', '😭', '🔥', '🤡', 'Boa!', 'Gringo!', 'Não vale!', 'Despacha-te 😴'];
+function setTab(t) {
+  sideTab = t;
+  if (t === 'chat') { unread = 0; $('chatDot').classList.add('hidden'); }
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === t));
+  $('log').classList.toggle('hidden', t !== 'log');
+  $('chatPane').classList.toggle('hidden', t !== 'chat');
+  if (t === 'chat') { $('chatList').scrollTop = $('chatList').scrollHeight; $('chatInput').focus(); }
+}
+document.querySelectorAll('.tab').forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
+function sendChat(text) {
+  const t = String(text || '').trim();
+  if (!t) return;
+  socket.emit('action', { type: 'chat', text: t });
+}
+let typingSent = 0;
+$('chatInput').addEventListener('input', () => {
+  const now = Date.now();
+  if (now - typingSent > 1500 && $('chatInput').value.trim()) {
+    typingSent = now;
+    socket.emit('action', { type: 'typing' });
+  }
+});
+$('chatForm').onsubmit = (e) => {
+  e.preventDefault();
+  sendChat($('chatInput').value);
+  $('chatInput').value = '';
+};
+// Botões de resposta rápida (emojis e frases)
+QUICK.forEach((q) => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'quick' + (q.length > 3 ? ' txt' : '');
+  b.textContent = q;
+  b.onclick = () => sendChat(q);
+  $('quickRow').appendChild(b);
+});
 
 /* ---------------- Avisos (toasts) ---------------- */
 function toast(text, kind = 'info', icon) {
@@ -241,11 +285,38 @@ function onStateChange() {
   }
   document.title = myTurn() ? '🟢 A tua vez — Gringo' : (s.phase === 'end' ? '🏆 Fim da ronda — Gringo' : 'Gringo Online');
 
-  if (s.phase === 'end' && resultsShownRound !== s.round) {
+  // Mensagens de chat novas
+  const chat = s.chat || [];
+  if (prevS && chat.length > lastChatLen) {
+    chat.slice(lastChatLen).forEach((m) => {
+      bubbles[m.i] = { text: m.text, t: Date.now() };
+      if (m.i !== s.me) {
+        Sound.play('click');
+        if (sideTab !== 'chat') unread++;
+      }
+    });
+    if (unread > 0) $('chatDot').classList.remove('hidden');
+    // Quem está no separador da Atividade recebe a mensagem como aviso
+    if (sideTab !== 'chat') {
+      const ult = chat[chat.length - 1];
+      if (ult.i !== s.me) toast(`${ult.name}: ${ult.text.slice(0, 70)}`, 'info', '💬');
+    }
+    setTimeout(render, 4300);
+  }
+  lastChatLen = chat.length;
+  if (s.players.some((p, i) => p.typing && i !== s.me)) setTimeout(render, 1200);
+
+  if (s.matchOver && matchShownRound !== s.round) {
+    matchShownRound = s.round;
+    setTimeout(showMatchEnd, 1100);
+  }
+  if (!s.matchOver) matchShownRound = -1;
+  if (s.phase === 'end' && !s.matchOver && resultsShownRound !== s.round) {
     resultsShownRound = s.round;
     setTimeout(showResults, 900);
   }
   if (s.phase !== 'end' && modalKind === 'results') closeModal();
+  if (!s.matchOver && modalKind === 'match') closeModal();
   if (modalKind === 'gringo' && !(myTurn() && !s.drawn && !s.pending)) closeModal();
 }
 
@@ -319,6 +390,10 @@ function applyFx() {
       Sound.play('gringo');
       toast(fx.text, 'error', '📣');
       break;
+    case 'match':
+      Sound.play('end');
+      toast(fx.text, 'gold', '👑');
+      break;
     case 'end':
       Sound.play('end');
       anim('fx-flip', [...document.querySelectorAll('.card:not(.empty)')]);
@@ -326,6 +401,14 @@ function applyFx() {
     case 'start':
       Sound.play('good');
       toast(fx.text, 'gold', '🃏');
+      // Cartas a serem distribuídas, uma a uma
+      [...document.querySelectorAll('.hand .card')].forEach((c, k) => {
+        c.style.animation = 'none';
+        void c.offsetWidth;
+        c.style.animation = `deal .45s cubic-bezier(.2,.9,.3,1.2) ${k * 70}ms backwards`;
+        setTimeout(() => { c.style.animation = ''; }, 500 + k * 70);
+        if (k < 12) setTimeout(() => Sound.play('card'), k * 70);
+      });
       break;
     case 'turn':
       if (!myTurn()) toast(fx.text, 'info', '▶️');
@@ -346,7 +429,9 @@ function render() {
   const s = S;
   $('roomCode').textContent = s.code;
   const phaseTxt = { lobby: 'Sala de espera', peek: 'A memorizar', play: 'Em jogo', end: 'Fim da ronda' }[s.phase];
-  $('roundInfo').textContent = (s.round ? `Ronda ${s.round} · ` : '') + phaseTxt;
+  const total = s.options.rounds;
+  const roundTxt = s.round ? (total > 0 ? `Ronda ${s.round}/${total} · ` : `Ronda ${s.round} · `) : '';
+  $('roundInfo').textContent = roundTxt + (s.matchOver ? 'Jogo terminado' : phaseTxt);
 
   const lobby = s.phase === 'lobby';
   $('lobbyPanel').classList.toggle('hidden', !lobby);
@@ -358,6 +443,8 @@ function render() {
   renderPrompt();
   renderScores();
   renderLog();
+  renderChat();
+  renderProgress();
 
   const gb = $('gringoBanner');
   if (s.phase === 'play' && s.gringoBy !== null) {
@@ -403,6 +490,40 @@ function optionsBox() {
   const s = S;
   const box = el('div', 'options');
   box.appendChild(el('div', 'options-title', 'Regras da sala' + (s.isHost ? '' : ' (escolhidas pelo anfitrião)')));
+  // Número de rondas
+  const rr = el('div', 'opt' + (s.isHost ? '' : ' ro'));
+  const rbox = el('div');
+  rbox.appendChild(el('div', '', '<b>Número de rondas</b><small>No fim conta quem tiver menos pontos somados.</small>'));
+  const row = el('div', 'rounds-row');
+  [1, 3, 5, 10, 20].forEach((n) => {
+    const b = el('button', 'pill' + (s.options.rounds === n ? ' on' : ''), String(n));
+    b.type = 'button';
+    b.disabled = !s.isHost;
+    b.onclick = () => act('setOption', { key: 'rounds', value: n });
+    row.appendChild(b);
+  });
+  const inf = el('button', 'pill' + (s.options.rounds === 0 ? ' on' : ''), '∞ sem limite');
+  inf.type = 'button';
+  inf.disabled = !s.isHost;
+  inf.onclick = () => act('setOption', { key: 'rounds', value: 0 });
+  row.appendChild(inf);
+  if (s.isHost) {
+    const num = el('input', 'rounds-num');
+    num.type = 'number';
+    num.min = 1; num.max = 20;
+    num.value = s.options.rounds || '';
+    num.placeholder = 'nº';
+    num.title = 'Outro número de rondas (1 a 20)';
+    num.onchange = () => {
+      const n = Math.max(1, Math.min(20, Math.round(Number(num.value) || 0)));
+      act('setOption', { key: 'rounds', value: n });
+    };
+    row.appendChild(num);
+  }
+  rbox.appendChild(row);
+  rr.appendChild(rbox);
+  box.appendChild(rr);
+
   const opts = [
     ['multiCover', 'Pode-se cobrir a mesma carta várias vezes', 'Desligado: só o primeiro a cobrir conta; quem cobre depois volta a ficar com a carta e apanha mais uma.'],
     ['autoImmediate', 'Quem fica sem cartas acaba logo a ronda', 'Desligado: os outros ainda jogam mais uma vez, como no Gringo.'],
@@ -481,6 +602,8 @@ function renderOpponents() {
       hand.appendChild(ce);
     });
     seat.appendChild(hand);
+    const bub = bubbleFor(i);
+    if (bub) seat.appendChild(bub);
     box.appendChild(seat);
   });
 }
@@ -540,6 +663,11 @@ function renderMySeat() {
   if (me.isHost) badges.appendChild(el('span', 'badge gold', 'anfitrião'));
 
   // Cartas
+  const oldBub = $('mySeat').querySelector('.bubble-pop');
+  if (oldBub) oldBub.remove();
+  const myBub = bubbleFor(s.me);
+  if (myBub) $('mySeat').appendChild(myBub);
+
   const hand = $('myHand');
   hand.innerHTML = '';
   const canPeekPick = s.phase === 'peek' && !me.ready && visibleCount(me.hand) < 2;
@@ -620,8 +748,13 @@ function renderMySeat() {
     }
   }
   if (s.phase === 'end') {
-    a.appendChild(btn('🏆 Ver resultados', showResults, 'secondary'));
-    if (s.isHost) a.appendChild(btn('Próxima ronda ▶', () => act('newRound'), 'primary'));
+    if (s.matchOver) {
+      a.appendChild(btn('👑 Ver classificação final', showMatchEnd, 'secondary'));
+      if (s.isHost) a.appendChild(btn('🔄 Jogo novo', () => act('newMatch'), 'primary'));
+    } else {
+      a.appendChild(btn('🏆 Ver resultados', showResults, 'secondary'));
+      if (s.isHost) a.appendChild(btn('Próxima ronda ▶', () => act('newRound'), 'primary'));
+    }
   }
 }
 
@@ -694,6 +827,12 @@ function renderPrompt() {
       icon = '⏳'; cls = s.snapOpen && s.discardTop && s.gringoBy !== s.me ? 'warn' : '';
       html = `Vez de <b>${turnName}</b>.` + snapHint;
     }
+  } else if (s.phase === 'end' && s.matchOver) {
+    icon = '👑'; cls = 'warn';
+    const ch = s.champions || [];
+    const champs = ch.map((i) => esc(s.players[i].name)).join(' e ');
+    html = `<b>Fim do jogo!</b> ${ch.length > 1 ? 'Campeões' : 'Campeão'}: <b>${champs}</b>, com menos pontos ao fim de ${s.round === 1 ? '1 ronda' : s.round + ' rondas'}.` +
+      (s.isHost ? ' Carrega em <b>Jogo novo</b> para recomeçar do zero.' : ' À espera do anfitrião.');
   } else if (s.phase === 'end') {
     icon = '🏆'; cls = 'warn';
     const w = s.results ? s.results.winners.map((i) => esc(s.players[i].name)).join(' e ') : '';
@@ -703,18 +842,78 @@ function renderPrompt() {
   pr.innerHTML = `<span class="p-ico">${icon}</span><div>${html}</div>`;
 }
 
+// Lugar de cada jogador, com empates a partilhar a mesma posição
+function placesByTotal(players) {
+  const sorted = [...players].map((p) => p.total).sort((a, b) => a - b);
+  return players.map((p) => sorted.indexOf(p.total) + 1);
+}
+
 function renderScores() {
   const s = S;
   const order = s.players.map((p, i) => ({ p, i })).sort((a, b) => a.p.total - b.p.total);
+  const places = placesByTotal(s.players);
   $('scoreList').innerHTML = '';
-  order.forEach(({ p, i }, k) => {
+  order.forEach(({ p, i }) => {
     const row = el('div', 'score-row' + (i === s.me ? ' me' : '') + (s.phase === 'play' && s.turn === i ? ' turn' : ''));
-    row.appendChild(el('span', 'pos', s.round ? k + 1 : '·'));
+    row.appendChild(el('span', 'pos', s.round ? places[i] : '·'));
     row.appendChild(avatar(i, p.name));
     row.appendChild(el('span', 'nm', esc(p.name) + (i === s.me ? ' (tu)' : '') + (p.connected ? '' : ' · off')));
     row.appendChild(el('span', 'pts', p.total));
     $('scoreList').appendChild(row);
   });
+}
+
+// Mensagem só com emojis aparece em tamanho grande
+const onlyEmoji = (t) => /^(\p{Extended_Pictographic}|\uFE0F|\u200D|\s){1,6}$/u.test(t);
+
+function renderChat() {
+  const list = $('chatList');
+  const chat = S.chat || [];
+  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 50;
+  if (!chat.length) {
+    list.innerHTML = '<div class="chat-empty">Ainda não há mensagens.<br>Escreve algo para falares com os outros jogadores 👋</div>';
+    return;
+  }
+  list.innerHTML = '';
+  chat.forEach((m) => {
+    const row = el('div', 'msg' + (m.i === S.me ? ' me' : '') + (onlyEmoji(m.text) ? ' big' : ''));
+    row.appendChild(avatar(m.i, m.name));
+    const b = el('div', 'bubble');
+    if (m.i !== S.me) b.appendChild(el('div', 'who', esc(m.name)));
+    b.appendChild(el('div', 'txt', esc(m.text)));
+    row.appendChild(b);
+    list.appendChild(row);
+  });
+  const escrevem = S.players.filter((p, i) => p.typing && i !== S.me).map((p) => p.name);
+  if (escrevem.length) {
+    const t = el('div', 'typing-line',
+      `${escrevem.join(', ')} ${escrevem.length > 1 ? 'estão' : 'está'} a escrever <span class="thinking"><i></i><i></i><i></i></span>`);
+    list.appendChild(t);
+  }
+  if (atBottom) list.scrollTop = list.scrollHeight;
+}
+
+// Bolinhas no topo com as rondas já jogadas
+function renderProgress() {
+  const box = $('matchProgress');
+  const total = S.options.rounds;
+  if (!total || total > 20) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  box.innerHTML = '';
+  for (let i = 1; i <= total; i++) {
+    const d = el('span');
+    if (i < S.round || (i === S.round && S.phase === 'end')) d.className = 'done';
+    else if (i === S.round) d.className = 'now';
+    box.appendChild(d);
+  }
+}
+
+// Balão com a última mensagem, por cima do jogador
+function bubbleFor(i) {
+  const b = bubbles[i];
+  if (!b || Date.now() - b.t > 4000) return null;
+  const d = el('div', 'bubble-pop' + (onlyEmoji(b.text) ? ' big' : ''), esc(b.text));
+  return d;
 }
 
 function renderLog() {
@@ -770,8 +969,62 @@ function showResults() {
   openModal(box, 'results');
 }
 
+function showMatchEnd() {
+  const s = S;
+  if (!s || !s.matchOver) return;
+  const order = s.players.map((p, i) => ({ p, i })).sort((a, b) => a.p.total - b.p.total);
+  const champs = s.champions || [];
+  const iWon = champs.includes(s.me);
+  const box = el('div');
+  box.appendChild(el('h2', '', iWon ? (champs.length > 1 ? '👑 Ganhaste (empate)!' : '👑 És o campeão!') : '👑 Fim do jogo'));
+  const nomes = champs.map((i) => esc(s.players[i].name)).join(' e ');
+  const verbo = champs.length > 1 ? 'ganharam' : 'ganhou';
+  const rondas = s.round === 1 ? '1 ronda' : `${s.round} rondas`;
+  box.appendChild(el('p', 'lead',
+    `${nomes} ${verbo} com ${Math.min(...s.players.map((p) => p.total))} pontos ao fim de ${rondas}.`));
+
+  // Pódio dos três primeiros
+  const pod = el('div', 'podium');
+  const placeOf = placesByTotal(s.players);
+  const podium = [order[1], order[0], order[2]].filter(Boolean);
+  podium.forEach((entry) => {
+    const place = Math.min(placeOf[entry.i], 3);
+    const c = el('div', 'pod p' + place);
+    if (place === 1) c.appendChild(el('div', 'crown', '👑'));
+    c.appendChild(avatar(entry.i, entry.p.name));
+    c.appendChild(el('div', 'pod-name', esc(entry.p.name) + (entry.i === s.me ? ' (tu)' : '')));
+    c.appendChild(el('div', 'pts', entry.p.total + ' pts'));
+    c.appendChild(el('div', 'bar', place + 'º'));
+    pod.appendChild(c);
+  });
+  box.appendChild(pod);
+
+  const t = el('table', 'results-table');
+  t.innerHTML = '<tr><th>#</th><th>Jogador</th><th style="text-align:right">Pontos</th></tr>';
+  order.forEach((entry) => {
+    const tr = el('tr', champs.includes(entry.i) ? 'win' : '');
+    tr.appendChild(el('td', '', placeOf[entry.i] + 'º'));
+    tr.appendChild(el('td', '', esc(entry.p.name) + (entry.i === s.me ? ' (tu)' : '')));
+    tr.appendChild(el('td', 'num', entry.p.total));
+    t.appendChild(tr);
+  });
+  box.appendChild(t);
+
+  const actions = el('div', 'modal-actions');
+  actions.appendChild(btn('Fechar', closeModal));
+  if (s.isHost) actions.appendChild(btn('🔄 Jogo novo', () => { closeModal(); act('newMatch'); }, 'primary'));
+  else actions.appendChild(el('span', 'muted', 'À espera do anfitrião…'));
+  box.appendChild(actions);
+  openModal(box, 'match');
+  Sound.play('end');
+}
+
 document.addEventListener('keydown', (e) => {
+  const typing = document.activeElement && document.activeElement.tagName === 'INPUT';
+  // Enter abre o chat rapidamente
+  if (e.key === 'Enter' && !typing && !modalKind && joined) { setTab('chat'); e.preventDefault(); return; }
   if (e.key === 'Escape') {
+    if (typing) { document.activeElement.blur(); return; }
     if (modalKind) closeModal();
     else if (mode) { mode = null; render(); }
   }
