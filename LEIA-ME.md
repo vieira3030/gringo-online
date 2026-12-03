@@ -56,3 +56,18 @@ No plano gratuito, o servidor adormece quando não é usado e pode demorar cerca
 ### Chat
 
 Os jogadores falam entre si no separador **Chat**, à direita. Há emojis e frases rápidas, aviso de quem está a escrever, e a mensagem aparece também num balão por cima de quem a escreveu. Quem estiver no separador Atividade recebe a mensagem como aviso no canto.
+
+### Voz
+
+Carrega no microfone 🎙️ no topo para entrar na conversa de voz. Os jogadores que entram na voz ligam-se uns aos outros diretamente (o servidor só faz as apresentações), por isso quase não pesa no Render.
+
+- Carrega outra vez no microfone (ou na tecla **M**) para silenciar. O **✕** sai da voz.
+- Quem está na voz tem um 🎙️ ao pé do avatar (🔇 se estiver silenciado). Quem está a falar fica com um anel verde.
+- Usa **auriculares**, senão há eco.
+- **O microfone só funciona em HTTPS ou em `localhost`.** Pelo endereço do Render (https) está tudo bem. Na rede local, com `http://192.168.x.x:3000`, o browser recusa o microfone e a voz não arranca (o jogo e o chat continuam a funcionar).
+- Em redes restritas (escolas, alguns dados móveis) a ligação direta pode falhar. Aí é preciso um servidor TURN. No Render, cria a variável de ambiente `ICE_SERVERS` com uma lista JSON, por exemplo:
+
+```
+[{"urls":"stun:stun.l.google.com:19302"},{"urls":"turn:o.teu.turn:443","username":"utilizador","credential":"palavra-passe"}]
+```
+

@@ -15,6 +15,24 @@ const MAX_PLAYERS = 6;
 const MIN_PLAYERS = 2;
 const rooms = new Map();
 
+// ---------- Voz (WebRTC) ----------
+// O servidor só faz de telefonista: a voz vai direta entre browsers.
+// STUN (grátis) chega na maioria das redes. Para redes restritas (escolas, dados móveis)
+// define a variável de ambiente ICE_SERVERS com uma lista JSON que inclua um servidor TURN, por exemplo:
+// [{"urls":"stun:stun.l.google.com:19302"},{"urls":"turn:o.teu.turn:443","username":"user","credential":"pass"}]
+const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+function iceServers() {
+  try {
+    if (process.env.ICE_SERVERS) {
+      const list = JSON.parse(process.env.ICE_SERVERS);
+      if (Array.isArray(list) && list.length) return list;
+    }
+  } catch (e) {
+    console.warn('ICE_SERVERS não é JSON válido; a usar só STUN.');
+  }
+  return DEFAULT_ICE;
+}
+
 // ---------- Cartas ----------
 const SUITS = ['♥', '♦', '♠', '♣'];
 const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
@@ -254,6 +272,9 @@ function view(room, me) {
       total: p.total,
       ready: p.ready,
       isHost: p.token === room.hostToken,
+      sid: p.connected ? p.socketId : null,
+      voice: !!p.voice,
+      muted: !!p.muted,
       typing: !!(p.typingUntil && p.typingUntil > Date.now()),
       hand: p.hand.map((c, s) => {
         if (c === null) return null;
@@ -310,6 +331,8 @@ io.on('connection', (socket) => {
     let p = data.token && room.players.find((x) => x.token === data.token);
     if (p) {
       p.socketId = socket.id;
+      p.voice = false;
+      p.muted = false;
       if (!p.connected) event(room, 'join', `${p.name} voltou a ligar-se.`);
       p.connected = true;
     } else {
@@ -603,13 +626,69 @@ io.on('connection', (socket) => {
     broadcast(room);
   });
 
+  // ---------- Voz: sinalização ----------
+  const voiceCtx = () => {
+    const room = rooms.get(socket.data.code);
+    if (!room) return null;
+    const p = room.players.find((x) => x.token === socket.data.token);
+    return p ? { room, p } : null;
+  };
+
+  socket.on('voz:entrar', (data, cb) => {
+    cb = typeof cb === 'function' ? cb : () => {};
+    const c = voiceCtx();
+    if (!c) return cb({ error: 'Sem sala.' });
+    c.p.voice = true;
+    c.p.muted = false;
+    socket.data.voice = true;
+    // Quem já está na voz fica à espera; quem chega liga a todos
+    const peers = c.room.players
+      .filter((x) => x.connected && x.voice && x.socketId !== socket.id)
+      .map((x) => x.socketId);
+    cb({ ok: true, peers, ice: iceServers() });
+    broadcast(c.room);
+  });
+
+  socket.on('voz:sinal', (m) => {
+    if (!m || typeof m !== 'object' || !m.data || typeof m.data !== 'object') return;
+    if (!socket.data.voice) return;
+    const target = io.sockets.sockets.get(String(m.to));
+    // Só se reencaminha entre pessoas da mesma sala que estão na voz
+    if (!target || target.data.code !== socket.data.code || !target.data.voice) return;
+    if (JSON.stringify(m.data).length > 20000) return;
+    target.emit('voz:sinal', { from: socket.id, data: m.data });
+  });
+
+  socket.on('voz:mudo', (muted) => {
+    const c = voiceCtx();
+    if (!c || !c.p.voice) return;
+    c.p.muted = !!muted;
+    broadcast(c.room);
+  });
+
+  socket.on('voz:sair', () => {
+    const c = voiceCtx();
+    if (!socket.data.voice) return;
+    socket.data.voice = false;
+    socket.to(socket.data.code).emit('voz:saiu', { from: socket.id });
+    if (c) {
+      c.p.voice = false;
+      c.p.muted = false;
+      broadcast(c.room);
+    }
+  });
+
   socket.on('disconnect', () => {
+    // (a socket já saiu da sala, por isso avisa-se com io.to)
+    if (socket.data.voice && socket.data.code) io.to(socket.data.code).emit('voz:saiu', { from: socket.id });
     const room = rooms.get(socket.data.code);
     if (!room) return;
     const idx = room.players.findIndex((p) => p.token === socket.data.token);
     if (idx < 0) return;
     const p = room.players[idx];
     if (p.socketId !== socket.id) return; // já voltou noutra ligação
+    p.voice = false;
+    p.muted = false;
 
     if (room.phase === 'lobby') {
       room.players.splice(idx, 1);
