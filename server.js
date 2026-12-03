@@ -99,6 +99,7 @@ function startRound(room) {
   room.dealer = (room.dealer + 1) % room.players.length;
   room.turn = room.dealer;
   room.phase = 'peek';
+  room.champions = null;
   room.round++;
   event(room, 'start', `Ronda ${room.round} — cada jogador escolhe 2 cartas para memorizar.`);
 }
@@ -166,6 +167,17 @@ function endRound(room) {
   room.players.forEach((p, i) => { p.total += scores[i]; });
   room.results = { scores, winners };
   event(room, 'end', `Fim da ronda! Ganhou ${winners.map((i) => pname(room, i)).join(' e ')} com ${min} pontos.`);
+
+  // Último jogo? (rounds = 0 significa jogar sem limite de rondas)
+  const target = room.options.rounds;
+  if (target > 0 && room.round >= target) {
+    room.matchOver = true;
+    const best = Math.min(...room.players.map((p) => p.total));
+    const champs = room.players.map((p, i) => ({ p, i })).filter(({ p }) => p.total === best).map(({ i }) => i);
+    room.champions = champs;
+    event(room, 'match', `FIM DO JOGO após ${room.round === 1 ? '1 ronda' : room.round + ' rondas'}! ` +
+      `${champs.length > 1 ? 'Campeões' : 'Campeão'}: ${champs.map((i) => pname(room, i)).join(' e ')}, com ${best} pontos.`);
+  }
 }
 
 // Penalização: o jogador apanha uma carta do baralho sem a ver
@@ -242,6 +254,7 @@ function view(room, me) {
       total: p.total,
       ready: p.ready,
       isHost: p.token === room.hostToken,
+      typing: !!(p.typingUntil && p.typingUntil > Date.now()),
       hand: p.hand.map((c, s) => {
         if (c === null) return null;
         const peeking = isRevealed(i, s);
@@ -255,6 +268,9 @@ function view(room, me) {
     })),
     results: room.results,
     log: room.log.slice(-30),
+    chat: room.chat.slice(-60),
+    matchOver: room.matchOver,
+    champions: room.champions || null,
   };
 }
 
@@ -281,7 +297,9 @@ io.on('connection', (socket) => {
         autogringo: false, finalTurnsLeft: 0, results: null, fxId: 0, fx: null, covers: 0,
         // multiCover: pode-se cobrir a mesma carta mais do que uma vez
         // autoImmediate: quem fica sem cartas acaba logo a ronda (senão os outros jogam mais uma vez)
-        options: { multiCover: false, autoImmediate: false },
+        chat: [], chatId: 0, matchOver: false, champions: null,
+        // rounds: 0 = sem limite, senão 1..20
+        options: { multiCover: false, autoImmediate: false, rounds: 5 },
       };
       rooms.set(code, room);
     } else {
@@ -330,8 +348,48 @@ io.on('connection', (socket) => {
       case 'newRound': {
         if (!isHost) return err('Só o anfitrião pode começar.');
         if (room.phase !== 'lobby' && room.phase !== 'end') return;
+        if (room.matchOver) return err('O jogo acabou. Começa um jogo novo.');
         if (connectedCount(room) < MIN_PLAYERS) return err('São precisos pelo menos 2 jogadores.');
         startRound(room);
+        break;
+      }
+      case 'newMatch': {
+        // Recomeçar do zero: pontos a 0 e volta à sala de espera
+        if (!isHost) return err('Só o anfitrião pode começar um jogo novo.');
+        if (room.phase === 'play' || room.phase === 'peek') return err('Acaba a ronda primeiro.');
+        room.players.forEach((pl) => { pl.total = 0; pl.hand = []; pl.ready = false; pl.peekIdx = []; });
+        room.phase = 'lobby';
+        room.round = 0;
+        room.dealer = -1;
+        room.matchOver = false;
+        room.champions = null;
+        room.results = null;
+        room.drawn = null;
+        room.pending = null;
+        room.discard = [];
+        room.deck = [];
+        room.snapOpen = false;
+        room.covers = 0;
+        room.gringoBy = null;
+        event(room, 'start', `${p.name} começou um jogo novo. Pontos a zero!`);
+        break;
+      }
+      case 'typing': {
+        // Avisa os outros que este jogador está a escrever (expira sozinho)
+        p.typingUntil = Date.now() + 3000;
+        break;
+      }
+      case 'chat': {
+        const text = String(a.text || '').trim().slice(0, 200);
+        if (!text) return;
+        const now = Date.now();
+        // Travão simples contra spam: no máximo 1 mensagem a cada 700 ms
+        if (p.lastChat && now - p.lastChat < 700) return err('Calma, estás a escrever rápido demais.');
+        p.lastChat = now;
+        room.chat.push({ i: idx, name: p.name, text, t: now });
+        if (room.chat.length > 120) room.chat.shift();
+        room.chatId = (room.chatId || 0) + 1;
+        p.typingUntil = 0;
         break;
       }
       case 'peek': {
@@ -473,11 +531,18 @@ io.on('connection', (socket) => {
       }
       case 'setOption': {
         if (!isHost || (room.phase !== 'lobby' && room.phase !== 'end')) return;
-        if (!['multiCover', 'autoImmediate'].includes(a.key)) return;
-        room.options[a.key] = !!a.value;
+        if (!['multiCover', 'autoImmediate', 'rounds'].includes(a.key)) return;
+        if (a.key === 'rounds') {
+          const n = Math.round(Number(a.value));
+          if (!Number.isFinite(n) || n < 0 || n > 20) return err('As rondas têm de ser entre 1 e 20 (ou sem limite).');
+          room.options.rounds = n;
+        } else {
+          room.options[a.key] = !!a.value;
+        }
         const txt = {
           multiCover: room.options.multiCover ? 'pode-se cobrir a mesma carta várias vezes' : 'só se pode cobrir uma vez (quem chega tarde é penalizado)',
           autoImmediate: room.options.autoImmediate ? 'quem fica sem cartas acaba logo a ronda' : 'quando alguém fica sem cartas, os outros jogam mais uma vez',
+          rounds: room.options.rounds === 0 ? 'jogo sem limite de rondas' : `o jogo tem ${room.options.rounds} ronda(s)`,
         }[a.key];
         event(room, 'info', `Regra alterada: ${txt}.`, [], idx);
         break;

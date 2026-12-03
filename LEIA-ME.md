@@ -49,5 +49,10 @@ No plano gratuito, o servidor adormece quando não é usado e pode demorar cerca
 
 ### Opções do anfitrião (na sala de espera)
 
+- **Número de rondas**: 1, 3, 5, 10, 20, qualquer número entre 1 e 20, ou sem limite. No fim ganha quem tiver menos pontos somados.
 - **Pode-se cobrir a mesma carta várias vezes** (desligado por defeito).
 - **Quem fica sem cartas acaba logo a ronda** (desligado por defeito: os outros jogam mais uma vez).
+
+### Chat
+
+Os jogadores falam entre si no separador **Chat**, à direita. Há emojis e frases rápidas, aviso de quem está a escrever, e a mensagem aparece também num balão por cima de quem a escreveu. Quem estiver no separador Atividade recebe a mensagem como aviso no canto.
