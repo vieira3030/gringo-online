@@ -2,7 +2,7 @@
 <html lang="pt">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Gringo Online</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Playfair+Display:wght@700;800&display=swap" rel="stylesheet">
@@ -27,7 +27,9 @@
       <button id="joinBtn" class="btn secondary">Entrar</button>
     </div>
     <div id="joinError" class="form-error"></div>
+    <button id="resumeBtn" class="btn secondary hidden"></button>
     <button class="link-btn" data-open-rules>Como se joga?</button>
+    <button class="link-btn" id="landingRank">🏅 Ranking entre amigos</button>
   </div>
 </div>
 
@@ -47,6 +49,8 @@
     <button id="camBtn" class="icon-btn cam-btn hidden" title="Ligar câmara">📷</button>
     <button id="micOffBtn" class="icon-btn mic-off hidden" title="Sair da voz">✕</button>
     <button id="soundBtn" class="icon-btn" title="Som"></button>
+    <button id="rankBtn" class="icon-btn" title="Ranking">🏅</button>
+    <button id="settingsBtn" class="icon-btn" title="Definições (microfone, câmara, colunas…)">⚙️</button>
     <button class="icon-btn" data-open-rules title="Regras">?</button>
   </header>
 
@@ -73,6 +77,7 @@
         <div id="gringoBanner" class="gringo-banner hidden"></div>
       </div>
 
+      <div id="specBanner" class="spec-banner hidden"></div>
       <div id="prompt" class="prompt"></div>
 
       <section id="mySeat" class="my-seat">
@@ -87,6 +92,7 @@
         </div>
         <div id="myHand" class="hand mine"></div>
         <div id="actions" class="actions"></div>
+        <div id="reactBar" class="react-bar" title="Reações"></div>
       </section>
     </main>
 
@@ -127,6 +133,8 @@
 
 <!-- ========== AVISOS E JANELAS ========== -->
 <div id="toasts" class="toasts"></div>
+<div id="camLayer" class="cam-layer"></div>
+<div id="camBackdrop" class="cam-backdrop hidden"></div>
 
 <div id="modal" class="modal hidden">
   <div class="modal-card">
@@ -152,6 +160,8 @@
     <div class="rule"><div class="rule-ico">🚫</div><div><b>Sem cartas</b><br>Se alguém ficar sem cartas, contam-se os pontos (por defeito os outros ainda jogam mais uma vez; o anfitrião pode mudar).</div></div>
     <div class="rule"><div class="rule-ico">🏁</div><div><b>Fim do jogo</b><br>O anfitrião escolhe quantas rondas se jogam (1 a 20, ou sem limite). Ganha quem tiver menos pontos somados no fim.</div></div>
     <div class="rule"><div class="rule-ico">🎙️</div><div><b>Voz</b><br>Carrega no microfone em cima para falar com os outros. Carrega outra vez (ou na tecla <b>M</b>) para silenciar. O ✕ sai da voz. Usa auriculares para não haver eco. Quem estiver na voz pode ligar a câmara com o botão 📷 (só os outros jogadores na voz a veem).</div></div>
+    <div class="rule"><div class="rule-ico">⚙️</div><div><b>Definições</b><br>No ⚙️ escolhes o microfone, a câmara e as colunas, ligas o "falar só enquanto seguro uma tecla" e decides se as câmaras ficam por cima do lugar de cada jogador. Clica numa câmara para a ver maior. O 🔇 junto ao nome silencia esse jogador só para ti. A bolinha verde, amarela ou vermelha mostra a qualidade da ligação.</div></div>
+    <div class="rule"><div class="rule-ico">🤖</div><div><b>Bots, espetadores e tempo</b><br>O anfitrião pode juntar bots e pôr um tempo por jogada. Quem chega com o jogo a decorrer entra como espetador. Se a tua ligação cair tens 15 segundos para voltar antes de perderes a vez. No fim do jogo há revanche num clique, e o 🏅 mostra o ranking.</div></div>
     <div class="rule"><div class="rule-ico">💬</div><div><b>Chat</b><br>Fala com os outros jogadores no separador <b>Chat</b>, à direita. Há emojis e frases rápidas, e a mensagem aparece num balão por cima de quem a escreveu.</div></div>
   </div>
   <div class="values-row">
@@ -161,5 +171,6 @@
 
 <script src="/socket.io/socket.io.js"></script>
 <script src="app.js"></script>
+<script src="voice.js"></script>
 </body>
 </html>
