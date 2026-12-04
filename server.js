@@ -4,15 +4,24 @@ const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
 const { Server } = require('socket.io');
+const { cardValue, newDeck, shuffle, cardText } = require('./cards');
+const store = require('./store');
+const bot = require('./bot');
 
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
 app.use(express.static(path.join(__dirname, 'public')));
+app.get('/api/ranking', (req, res) => res.json(store.ranking()));
 
 const PORT = process.env.PORT || 3000;
 const MAX_PLAYERS = 6;
 const MIN_PLAYERS = 2;
+const GRACE_MS = Number(process.env.GRACE_MS) || 15000; // tempo para voltar depois de a ligação cair
+const RESTORE_GRACE_MS = 60000;      // idem, depois de o servidor reiniciar
+const EMPTY_ROOM_MS = 30 * 60 * 1000; // sala sem humanos é apagada ao fim disto
+const TURN_TIMERS = [0, 20, 30, 45, 60, 90];
+const REACTIONS = ['👍', '😂', '😱', '😭', '🔥', '🤡', '👏', '❤️', '🎉', '😴'];
 const rooms = new Map();
 
 // ---------- Voz (WebRTC) ----------
@@ -33,35 +42,7 @@ function iceServers() {
   return DEFAULT_ICE;
 }
 
-// ---------- Cartas ----------
-const SUITS = ['♥', '♦', '♠', '♣'];
-const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
-const POWER_TXT = {
-  Q: 'ver uma das suas cartas',
-  J: 'trocar uma carta com outro jogador sem ver nenhuma',
-  K: 'ver uma carta de outro jogador e decidir se a troca',
-};
-
-function cardValue(c) {
-  if (c.rank === 'A') return 1;
-  if (c.rank === 'K') return (c.suit === '♥' || c.suit === '♦') ? -3 : 10;
-  if (c.rank === 'J' || c.rank === 'Q') return 10;
-  return parseInt(c.rank, 10);
-}
-function shuffle(a) {
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
-}
-function newDeck() {
-  const d = [];
-  for (const s of SUITS) for (const r of RANKS) d.push({ rank: r, suit: s });
-  return shuffle(d);
-}
-const cardText = (c) => c.rank + c.suit;
-
+// ---------- Ajudantes ----------
 function makeCode() {
   const L = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   let c;
@@ -71,6 +52,37 @@ function makeCode() {
   } while (rooms.has(c));
   return c;
 }
+
+function makePlayer(token, socketId, name, extra) {
+  return Object.assign({
+    token, socketId, name, connected: true, hand: [], peekIdx: [], ready: false, total: 0, roundWins: 0,
+    graceUntil: 0, graceTimer: null, joinedAt: Date.now(), rtt: 0, rttAt: 0, qSeen: null,
+  }, extra || {});
+}
+
+function newRoom(code) {
+  return {
+    code, players: [], spectators: [], hostToken: null, phase: 'lobby', deck: [], discard: [], log: [],
+    round: 0, dealer: -1, turn: 0, drawn: null, pending: null, snapOpen: false, gringoBy: null,
+    autogringo: false, finalTurnsLeft: 0, results: null, fxId: 0, fx: null, covers: 0,
+    chat: [], chatId: 0, matchOver: false, champions: null,
+    // rounds: 0 = sem limite, senão 1..20
+    // multiCover: pode-se cobrir a mesma carta mais do que uma vez
+    // autoImmediate: quem fica sem cartas acaba logo a ronda (senão os outros jogam mais uma vez)
+    // turnTimer: segundos por jogada (0 = sem limite)
+    options: { multiCover: false, autoImmediate: false, rounds: 5, turnTimer: 0 },
+    rematch: [], recorded: false,
+    turnSeq: 0, armedSeq: -1, deadline: null, turnTimer: null, botKey: null, botTimer: null, botSnapKey: null,
+    cleanupTimer: null,
+  };
+}
+
+const cardsLeft = (p) => p.hand.filter(Boolean).length;
+const connectedCount = (room) => room.players.filter((p) => p.connected).length;
+const humanCount = (room) => room.players.filter((p) => p.connected && !p.bot).length;
+const pname = (room, i) => room.players[i].name;
+// Está na sala ou ainda está dentro do tempo de graça para voltar
+const present = (p) => p.connected || (p.graceUntil > Date.now());
 
 // ---------- Registo + efeitos visuais ----------
 // Cada evento entra no registo e gera um "fx" que os clientes usam para animar cartas e mostrar avisos.
@@ -93,10 +105,6 @@ function drawFromDeck(room) {
   return room.deck.pop();
 }
 
-const cardsLeft = (p) => p.hand.filter(Boolean).length;
-const connectedCount = (room) => room.players.filter((p) => p.connected).length;
-const pname = (room, i) => room.players[i].name;
-
 function startRound(room) {
   room.players = room.players.filter((p) => p.connected);
   room.deck = newDeck();
@@ -109,10 +117,12 @@ function startRound(room) {
   room.autogringo = false;
   room.finalTurnsLeft = 0;
   room.results = null;
+  room.rematch = [];
   for (const p of room.players) {
     p.hand = [room.deck.pop(), room.deck.pop(), room.deck.pop(), room.deck.pop()];
     p.peekIdx = [];
     p.ready = false;
+    p.mem = {};
   }
   room.dealer = (room.dealer + 1) % room.players.length;
   room.turn = room.dealer;
@@ -124,17 +134,21 @@ function startRound(room) {
 
 function eligible(room, i) {
   const p = room.players[i];
-  return p && p.connected && i !== room.gringoBy;
+  return !!p && present(p) && i !== room.gringoBy;
 }
 
 function advance(room) {
   const n = room.players.length;
   room.drawn = null;
   room.pending = null;
+  room.turnSeq++;
   for (let k = 1; k <= n; k++) {
     const i = (room.turn + k) % n;
     if (eligible(room, i)) {
       room.turn = i;
+      const q = room.players[i];
+      // Chegou a vez a alguém sem ligação: dá-lhe o tempo de graça completo a partir de agora
+      if (!q.connected) armGrace(room, q);
       return;
     }
   }
@@ -159,10 +173,19 @@ function finishTurn(room) {
   advance(room);
 }
 
+// Alguém não jogou (tempo esgotado ou não voltou a tempo): a carta tirada vai para a mesa, sem poder
+function forfeitTurn(room, text) {
+  const idx = room.turn;
+  if (room.drawn) { room.discard.push(room.drawn); room.snapOpen = true; room.covers = 0; }
+  room.drawn = null;
+  event(room, 'info', text, [], idx);
+  finishTurn(room);
+}
+
 function declareGringo(room, idx, auto) {
   room.gringoBy = idx;
   room.autogringo = auto;
-  room.finalTurnsLeft = room.players.filter((p, i) => i !== idx && p.connected).length;
+  room.finalTurnsLeft = room.players.filter((p, i) => i !== idx && present(p)).length;
   if (auto && room.options.autoImmediate) {
     event(room, 'auto', `${pname(room, idx)} ficou sem cartas: AUTOGRINGO! Contam-se os pontos.`, [], idx);
     return endRound(room);
@@ -183,6 +206,7 @@ function endRound(room) {
   const winners = [];
   scores.forEach((s, i) => { if (s === min) winners.push(i); });
   room.players.forEach((p, i) => { p.total += scores[i]; });
+  winners.forEach((i) => { room.players[i].roundWins = (room.players[i].roundWins || 0) + 1; });
   room.results = { scores, winners };
   event(room, 'end', `Fim da ronda! Ganhou ${winners.map((i) => pname(room, i)).join(' e ')} com ${min} pontos.`);
 
@@ -195,7 +219,44 @@ function endRound(room) {
     room.champions = champs;
     event(room, 'match', `FIM DO JOGO após ${room.round === 1 ? '1 ronda' : room.round + ' rondas'}! ` +
       `${champs.length > 1 ? 'Campeões' : 'Campeão'}: ${champs.map((i) => pname(room, i)).join(' e ')}, com ${best} pontos.`);
+    recordMatch(room);
   }
+}
+
+// Guarda a partida no histórico (só conta com 2 ou mais pessoas de verdade)
+function recordMatch(room) {
+  if (room.recorded || room.round < 1) return;
+  room.recorded = true;
+  const humans = room.players.filter((p) => !p.bot);
+  if (humans.length < 2) return;
+  const best = Math.min(...room.players.map((p) => p.total));
+  store.addMatch({
+    t: Date.now(),
+    rounds: room.round,
+    players: humans.map((p) => ({ name: p.name, total: p.total, roundWins: p.roundWins || 0 })),
+    winners: humans.filter((p) => p.total === best).map((p) => p.name),
+    bots: room.players.length - humans.length,
+  });
+}
+
+function resetMatch(room) {
+  recordMatch(room);
+  room.players.forEach((pl) => { pl.total = 0; pl.roundWins = 0; pl.hand = []; pl.ready = false; pl.peekIdx = []; pl.mem = {}; });
+  room.phase = 'lobby';
+  room.round = 0;
+  room.dealer = -1;
+  room.matchOver = false;
+  room.champions = null;
+  room.results = null;
+  room.drawn = null;
+  room.pending = null;
+  room.discard = [];
+  room.deck = [];
+  room.snapOpen = false;
+  room.covers = 0;
+  room.gringoBy = null;
+  room.rematch = [];
+  room.recorded = false;
 }
 
 // Penalização: o jogador apanha uma carta do baralho sem a ver
@@ -223,6 +284,12 @@ function hasTargets(room, idx) {
   return room.players.some((p, i) => i !== idx && i !== room.gringoBy && cardsLeft(p) > 0);
 }
 
+const POWER_TXT = {
+  Q: 'ver uma das suas cartas',
+  J: 'trocar uma carta com outro jogador sem ver nenhuma',
+  K: 'ver uma carta de outro jogador e decidir se a troca',
+};
+
 // Depois de a carta tirada ir para a mesa: se for Q, J ou K o jogador ganha o poder
 function afterDrawnPlayed(room, idx, card) {
   if (room.phase !== 'play') return;
@@ -241,18 +308,207 @@ function afterDrawnPlayed(room, idx, card) {
   finishTurn(room);
 }
 
+// ---------- Tempo de graça (ligação que cai) ----------
+function armGrace(room, p, ms = GRACE_MS) {
+  clearTimeout(p.graceTimer);
+  p.graceUntil = Date.now() + ms;
+  p.graceTimer = setTimeout(() => { p.graceTimer = null; graceExpired(room, p); }, ms);
+}
+function clearGrace(p) {
+  clearTimeout(p.graceTimer);
+  p.graceTimer = null;
+  p.graceUntil = 0;
+}
+function transferHost(room) {
+  const next = room.players.find((x) => x.connected && !x.bot);
+  room.hostToken = next ? next.token : null;
+}
+const peekBlocked = (room) => room.players.some((x) => !x.ready && present(x));
+
+function graceExpired(room, p) {
+  if (p.connected || !rooms.has(room.code)) return;
+  p.graceUntil = 0;
+  const idx = room.players.indexOf(p);
+  if (idx < 0) return;
+  if (p.token === room.hostToken) transferHost(room);
+  if (room.phase === 'peek' && !peekBlocked(room)) {
+    event(room, 'leave', `${p.name} não voltou a tempo.`);
+    startPlay(room);
+  } else if (room.phase === 'play' && room.turn === idx) {
+    forfeitTurn(room, `${p.name} não voltou a tempo e perdeu a vez.`);
+  }
+  broadcast(room);
+}
+
+// ---------- Temporizador por jogada ----------
+function clearTurnTimer(room) {
+  clearTimeout(room.turnTimer);
+  room.turnTimer = null;
+  room.deadline = null;
+  room.armedSeq = -1;
+}
+function syncTurnTimer(room) {
+  const t = room.options.turnTimer;
+  const cur = room.players[room.turn];
+  if (room.phase !== 'play' || !t || !cur || cur.bot) { clearTurnTimer(room); return; }
+  if (room.armedSeq === room.turnSeq && room.turnTimer) return;
+  clearTurnTimer(room);
+  room.armedSeq = room.turnSeq;
+  room.deadline = Date.now() + t * 1000;
+  const seq = room.turnSeq;
+  room.turnTimer = setTimeout(() => {
+    room.turnTimer = null;
+    if (room.phase !== 'play' || room.turnSeq !== seq) return;
+    forfeitTurn(room, `${pname(room, room.turn)} ficou sem tempo e perdeu a vez.`);
+    broadcast(room);
+  }, t * 1000);
+}
+
+// ---------- Bots ----------
+const BOT_SCALE = Number(process.env.BOT_SCALE) || 1; // (para testes: 0.1 = bots 10x mais rápidos)
+const rand = (a, b) => Math.round((a + Math.floor(Math.random() * (b - a))) * BOT_SCALE);
+const stateKey = (room) =>
+  `${room.round}:${room.phase}:${room.turnSeq}:${room.drawn ? 1 : 0}:${room.pending ? room.pending.stage : '-'}:${room.fxId}`;
+
+function botStep(room, p) {
+  const idx = room.players.indexOf(p);
+  if (idx < 0 || humanCount(room) === 0) return;
+  const a = bot.decide(room, idx);
+  if (!a) return;
+  const before = stateKey(room);
+  handleAction(room, idx, a, () => {});
+  // Salvaguarda: se a jogada não mudou nada, faz uma jogada simples para o jogo não encravar
+  if (room.phase === 'play' && stateKey(room) === before) {
+    const fb = room.pending ? { type: 'powerDone' } : room.drawn ? { type: 'discard' } : { type: 'draw' };
+    handleAction(room, idx, fb, () => {});
+    if (stateKey(room) === before) console.warn('Bot encravado em', before);
+  }
+}
+
+function scheduleBots(room) {
+  if (humanCount(room) === 0) return;
+  if (room.phase === 'peek') {
+    room.players.forEach((p) => {
+      if (p.bot && !p.ready && !p.botBusy) {
+        p.botBusy = true;
+        setTimeout(() => {
+          p.botBusy = false;
+          if (rooms.get(room.code) === room && room.phase === 'peek' && !p.ready) botStep(room, p);
+        }, rand(1200, 2800));
+      }
+    });
+    return;
+  }
+  if (room.phase !== 'play') return;
+  const cur = room.players[room.turn];
+  if (cur && cur.bot) {
+    const key = stateKey(room);
+    if (room.botKey !== key) {
+      room.botKey = key;
+      clearTimeout(room.botTimer);
+      room.botTimer = setTimeout(() => {
+        if (rooms.get(room.code) === room && room.phase === 'play' && room.players[room.turn] === cur) botStep(room, cur);
+      }, room.pending ? rand(1300, 2200) : rand(1000, 1900));
+    }
+  }
+  // Cobrir a mesa: os bots que sabem onde têm a carta igual tentam, com reflexos humanos
+  if (room.snapOpen && room.discard.length) {
+    const k = `${room.round}:${room.discard.length}:${room.covers}`;
+    if (room.botSnapKey !== k) {
+      room.botSnapKey = k;
+      room.players.forEach((p, i) => {
+        if (!p.bot || bot.snapSlot(room, i) < 0) return;
+        setTimeout(() => {
+          if (rooms.get(room.code) !== room || room.phase !== 'play') return;
+          if (`${room.round}:${room.discard.length}:${room.covers}` !== k || coverClosed(room)) return;
+          const j = room.players.indexOf(p);
+          const s = j < 0 ? -1 : bot.snapSlot(room, j);
+          if (s >= 0) handleAction(room, j, { type: 'snap', slot: s }, () => {});
+        }, rand(900, 2600));
+      });
+    }
+  }
+}
+
+// ---------- Guardar e restaurar salas ----------
+function snapshot(room) {
+  const s = {
+    code: room.code, hostToken: room.hostToken, phase: room.phase, deck: room.deck, discard: room.discard,
+    log: room.log, round: room.round, dealer: room.dealer, turn: room.turn, drawn: room.drawn, pending: room.pending,
+    snapOpen: room.snapOpen, gringoBy: room.gringoBy, autogringo: room.autogringo, finalTurnsLeft: room.finalTurnsLeft,
+    results: room.results, fxId: room.fxId, fx: room.fx, covers: room.covers, chat: room.chat, chatId: room.chatId,
+    matchOver: room.matchOver, champions: room.champions, options: room.options, rematch: room.rematch,
+    recorded: room.recorded, turnSeq: room.turnSeq,
+    players: room.players.map((p) => ({
+      token: p.token, name: p.name, hand: p.hand, peekIdx: p.peekIdx, ready: p.ready, total: p.total,
+      roundWins: p.roundWins, bot: !!p.bot, mem: p.mem || {},
+    })),
+  };
+  return JSON.parse(JSON.stringify(s));
+}
+
+function restoreRoom(s) {
+  if (!s || !s.code || rooms.has(s.code)) return;
+  const room = Object.assign(newRoom(s.code), s);
+  room.options = Object.assign({ multiCover: false, autoImmediate: false, rounds: 5, turnTimer: 0 }, s.options);
+  room.spectators = [];
+  room.players = (s.players || []).map((p) => makePlayer(p.token, null, p.name, Object.assign({}, p, {
+    connected: !!p.bot, socketId: null,
+  })));
+  if (room.phase === 'lobby') {
+    // Na sala de espera quem sai deixa de ocupar lugar; só os bots ficam
+    room.players = room.players.filter((p) => p.bot);
+    if (!room.players.some((p) => p.token === room.hostToken)) room.hostToken = null;
+  } else {
+    room.players.forEach((p) => { if (!p.bot) armGrace(room, p, RESTORE_GRACE_MS); });
+  }
+  rooms.set(room.code, room);
+  scheduleCleanup(room);
+}
+
+function scheduleCleanup(room) {
+  clearTimeout(room.cleanupTimer);
+  room.cleanupTimer = null;
+  if (humanCount(room) > 0) return;
+  room.cleanupTimer = setTimeout(() => {
+    if (rooms.get(room.code) === room && humanCount(room) === 0) destroyRoom(room);
+  }, EMPTY_ROOM_MS);
+}
+
+function destroyRoom(room) {
+  clearTimeout(room.turnTimer);
+  clearTimeout(room.botTimer);
+  clearTimeout(room.cleanupTimer);
+  room.players.forEach((p) => clearTimeout(p.graceTimer));
+  rooms.delete(room.code);
+  store.deleteRoom(room.code);
+}
+
+// ---------- Qualidade da ligação (medida por cada cliente até ao servidor) ----------
+function netQuality(p) {
+  if (p.bot) return 'good';
+  if (!p.connected) return 'off';
+  const now = Date.now();
+  if (!p.rttAt) return now - p.joinedAt < 15000 ? 'unk' : 'bad';
+  if (now - p.rttAt > 15000) return 'bad';
+  return p.rtt < 150 ? 'good' : p.rtt < 400 ? 'warn' : 'bad';
+}
+
 // ---------- Vista personalizada de cada jogador ----------
-function view(room, me) {
+// me = índice do jogador, ou -1 para um espetador
+function view(room, me, viewerToken) {
   const reveal = room.phase === 'end';
-  const meP = room.players[me];
+  const meP = me >= 0 ? room.players[me] : null;
   const pend = room.pending;
+  const now = Date.now();
   const isRevealed = (i, s) => !!(pend && pend.reveal.some((r) => r.p === i && r.s === s));
   return {
     code: room.code,
     phase: room.phase,
     round: room.round,
     me,
-    isHost: meP.token === room.hostToken,
+    spectator: me < 0,
+    isHost: !!meP && meP.token === room.hostToken,
     turn: room.turn,
     gringoBy: room.gringoBy,
     autogringo: room.autogringo,
@@ -265,18 +521,25 @@ function view(room, me) {
     discardCount: room.discard.length,
     drawn: room.drawn ? (room.turn === me ? room.drawn : { hidden: true }) : null,
     pending: pend ? { type: pend.type, player: pend.player, stage: pend.stage, target: pend.target } : null,
+    turnLeftMs: room.deadline && room.phase === 'play' ? Math.max(0, room.deadline - now) : null,
     fx: room.fx,
+    spectators: room.spectators.filter((x) => x.connected).map((x) => x.name),
+    rematch: room.rematch.map((t) => room.players.findIndex((p) => p.token === t)).filter((i) => i >= 0),
     players: room.players.map((p, i) => ({
       name: p.name,
+      bot: !!p.bot,
       connected: p.connected,
+      graceMs: !p.connected && p.graceUntil > now ? p.graceUntil - now : 0,
+      q: netQuality(p),
+      rtt: p.rtt || 0,
       total: p.total,
       ready: p.ready,
       isHost: p.token === room.hostToken,
-      sid: p.connected ? p.socketId : null,
+      sid: p.connected && !p.bot ? p.socketId : null,
       voice: !!p.voice,
       muted: !!p.muted,
       cam: !!p.cam,
-      typing: !!(p.typingUntil && p.typingUntil > Date.now()),
+      typing: !!(p.typingUntil && p.typingUntil > now),
       hand: p.hand.map((c, s) => {
         if (c === null) return null;
         const peeking = isRevealed(i, s);
@@ -290,16 +553,325 @@ function view(room, me) {
     })),
     results: room.results,
     log: room.log.slice(-30),
-    chat: room.chat.slice(-60),
+    chat: room.chat.slice(-60).map((m) => ({ i: m.i, name: m.name, text: m.text, t: m.t, mine: m.tok === viewerToken })),
     matchOver: room.matchOver,
     champions: room.champions || null,
   };
 }
 
+function afterBroadcast(room) {
+  scheduleBots(room);
+  store.saveRoom(room.code, () => (rooms.get(room.code) === room ? snapshot(room) : null));
+}
+
 function broadcast(room) {
+  syncTurnTimer(room); // antes de enviar, para o estado já levar o tempo que falta
   room.players.forEach((p, i) => {
-    if (p.connected) io.to(p.socketId).emit('state', view(room, i));
+    if (p.connected && !p.bot && p.socketId) io.to(p.socketId).emit('state', view(room, i, p.token));
+    p.qSeen = netQuality(p);
   });
+  room.spectators.forEach((sp) => {
+    if (sp.connected) io.to(sp.socketId).emit('state', view(room, -1, sp.token));
+  });
+  afterBroadcast(room);
+}
+
+// ---------- Ações dos jogadores (e dos bots) ----------
+function handleAction(room, idx, a, err) {
+  const p = room.players[idx];
+  if (!p || !a) return;
+  const isHost = p.token === room.hostToken;
+  const myTurn = room.phase === 'play' && room.turn === idx;
+  const pend = room.pending;
+  const myPower = (type) => pend && pend.player === idx && pend.type === type;
+  const validSlot = (s) => Number.isInteger(s) && s >= 0 && s < p.hand.length && p.hand[s] !== null;
+
+  switch (a.type) {
+    case 'start':
+    case 'newRound': {
+      if (!isHost) return err('Só o anfitrião pode começar.');
+      if (room.phase !== 'lobby' && room.phase !== 'end') return;
+      if (room.matchOver) return err('O jogo acabou. Começa um jogo novo.');
+      if (connectedCount(room) < MIN_PLAYERS) return err('São precisos pelo menos 2 jogadores (podes juntar um bot).');
+      startRound(room);
+      break;
+    }
+    case 'newMatch': {
+      // Recomeçar do zero: pontos a 0 e volta à sala de espera
+      if (!isHost) return err('Só o anfitrião pode começar um jogo novo.');
+      if (room.phase === 'play' || room.phase === 'peek') return err('Acaba a ronda primeiro.');
+      resetMatch(room);
+      event(room, 'start', `${p.name} começou um jogo novo. Pontos a zero!`);
+      break;
+    }
+    case 'rematch': {
+      // Revanche: o anfitrião recomeça logo; os outros pedem
+      if (room.phase !== 'end' || !room.matchOver || p.bot) return;
+      if (isHost) {
+        if (connectedCount(room) < MIN_PLAYERS) return err('São precisos pelo menos 2 jogadores.');
+        resetMatch(room);
+        event(room, 'start', `Revanche! ${p.name} recomeçou o jogo.`, [], idx);
+        startRound(room);
+      } else if (!room.rematch.includes(p.token)) {
+        room.rematch.push(p.token);
+        event(room, 'info', `${p.name} quer revanche.`, [], idx);
+      }
+      break;
+    }
+    case 'addBot': {
+      if (!isHost || room.phase !== 'lobby') return;
+      if (room.players.length >= MAX_PLAYERS) return err('Sala cheia (máximo 6 jogadores).');
+      const name = bot.NAMES.find((n) => !room.players.some((x) => x.name === n)) || 'Bot ' + (room.players.length + 1);
+      room.players.push(makePlayer(crypto.randomUUID(), null, name, { bot: true }));
+      event(room, 'join', `${name} entrou na sala.`);
+      break;
+    }
+    case 'removeBot': {
+      if (!isHost || room.phase !== 'lobby') return;
+      const t = room.players[a.index];
+      if (!t || !t.bot) return;
+      room.players.splice(a.index, 1);
+      event(room, 'leave', `${t.name} saiu da sala.`);
+      break;
+    }
+    case 'typing': {
+      // Avisa os outros que este jogador está a escrever (expira sozinho)
+      p.typingUntil = Date.now() + 3000;
+      break;
+    }
+    case 'chat': {
+      if (!pushChat(room, p, idx, a.text, err)) return;
+      p.typingUntil = 0;
+      break;
+    }
+    case 'peek': {
+      if (room.phase !== 'peek' || p.ready || p.peekIdx.length === 2) return;
+      const sel = Array.isArray(a.slots) ? a.slots : [];
+      if (sel.length !== 2 || sel[0] === sel[1] || !sel.every((s) => Number.isInteger(s) && s >= 0 && s < 4)) return;
+      p.peekIdx = sel;
+      break;
+    }
+    case 'ready': {
+      if (room.phase !== 'peek' || p.peekIdx.length !== 2 || p.ready) return;
+      p.ready = true;
+      if (!peekBlocked(room)) startPlay(room);
+      break;
+    }
+    case 'draw': {
+      if (!myTurn) return err('Não é a tua vez.');
+      if (room.drawn || pend) return;
+      const c = drawFromDeck(room);
+      if (!c) { endRound(room); break; }
+      room.drawn = c;
+      event(room, 'draw', `${p.name} tirou uma carta do baralho.`, [], idx);
+      break;
+    }
+    case 'swap': {
+      if (!myTurn || !room.drawn || pend) return;
+      if (!validSlot(a.slot)) return;
+      const old = p.hand[a.slot];
+      p.hand[a.slot] = room.drawn;
+      room.discard.push(old);
+      room.snapOpen = true;
+      room.covers = 0;
+      event(room, 'swap', `${p.name} trocou uma carta e jogou ${cardText(old)}.`, [{ p: idx, s: a.slot }], idx);
+      finishTurn(room);
+      break;
+    }
+    case 'discard': {
+      if (!myTurn || !room.drawn || pend) return;
+      const c = room.drawn;
+      room.drawn = null;
+      room.discard.push(c);
+      room.snapOpen = true;
+      room.covers = 0;
+      event(room, 'discard', `${p.name} jogou ${cardText(c)} na mesa.`, [], idx);
+      afterDrawnPlayed(room, idx, c);
+      break;
+    }
+    case 'double': {
+      // Jogar a carta tirada junto com uma carta igual da mão (uma cobre a outra)
+      if (!myTurn || !room.drawn || pend) return;
+      if (!validSlot(a.slot)) return;
+      const c = room.drawn;
+      const mine = p.hand[a.slot];
+      room.drawn = null;
+      room.snapOpen = true;
+      if (mine.rank === c.rank) {
+        p.hand[a.slot] = null;
+        room.discard.push(c, mine);
+        room.covers = 1; // já houve uma carta a cobrir
+        event(room, 'double', `${p.name} jogou um par: ${cardText(c)} + ${cardText(mine)}!`, [{ p: idx, s: a.slot }], idx);
+        if (cardsLeft(p) === 0 && room.gringoBy === null) declareGringo(room, idx, true);
+        afterDrawnPlayed(room, idx, c);
+      } else {
+        room.discard.push(c);
+        room.covers = 0;
+        const cell = penalize(room, idx);
+        event(room, 'fail', `${p.name} tentou fazer par mas enganou-se (${cardText(mine)} ≠ ${c.rank}). Apanha uma carta sem ver.`,
+          [{ p: idx, s: a.slot }].concat(cell ? [cell] : []), idx);
+        finishTurn(room);
+      }
+      break;
+    }
+    case 'gringo': {
+      if (!myTurn || room.drawn || pend) return;
+      if (room.gringoBy !== null) return err('Já alguém disse Gringo.');
+      declareGringo(room, idx, false);
+      if (room.phase === 'play') advance(room);
+      break;
+    }
+    case 'snap': {
+      // Cobrir a carta da mesa com uma carta igual da própria mão
+      if (room.phase !== 'play') return;
+      if (idx === room.gringoBy) return err('Disseste Gringo: as tuas cartas estão bloqueadas.');
+      if (!room.snapOpen || !room.discard.length) return err('Ainda não há carta na mesa para cobrir.');
+      if (!validSlot(a.slot)) return;
+      const top = room.discard[room.discard.length - 1];
+      const c = p.hand[a.slot];
+      if (c.rank !== top.rank) {
+        const cell = penalize(room, idx);
+        event(room, 'fail', `${p.name} enganou-se (mostrou ${cardText(c)}, não é ${top.rank}) e apanha uma carta sem ver.`,
+          [{ p: idx, s: a.slot }].concat(cell ? [cell] : []), idx);
+      } else if (coverClosed(room)) {
+        const cell = penalize(room, idx);
+        event(room, 'fail', `${p.name} chegou tarde: o ${top.rank} já tinha sido coberto. Fica com o ${cardText(c)} e apanha uma carta sem ver.`,
+          [{ p: idx, s: a.slot }].concat(cell ? [cell] : []), idx);
+      } else {
+        room.discard.push(c);
+        p.hand[a.slot] = null;
+        room.covers++;
+        event(room, 'snap', `${p.name} cobriu com ${cardText(c)}!`, [], idx);
+        if (cardsLeft(p) === 0 && room.gringoBy === null) declareGringo(room, idx, true);
+      }
+      break;
+    }
+    case 'snapOther': {
+      // Cobrir a carta da mesa com uma carta igual de OUTRO jogador e dar-lhe uma carta nossa
+      if (room.phase !== 'play') return;
+      if (idx === room.gringoBy) return err('Disseste Gringo: as tuas cartas estão bloqueadas.');
+      if (!room.snapOpen || !room.discard.length) return err('Ainda não há carta na mesa para cobrir.');
+      if (!validTarget(room, idx, a.tp, a.ts)) return err('Não podes usar essa carta.');
+      const hasCards = cardsLeft(p) > 0;
+      if (hasCards && !validSlot(a.slot)) return err('Escolhe a carta tua que lhe vais dar.');
+      const t = room.players[a.tp];
+      const top = room.discard[room.discard.length - 1];
+      const c = t.hand[a.ts];
+      if (c.rank !== top.rank) {
+        const cell = penalize(room, idx);
+        event(room, 'fail', `${p.name} tentou cobrir com uma carta de ${t.name}, mas era ${cardText(c)}. Apanha uma carta sem ver.`,
+          [{ p: a.tp, s: a.ts }].concat(cell ? [cell] : []), idx);
+      } else if (coverClosed(room)) {
+        const cell = penalize(room, idx);
+        event(room, 'fail', `${p.name} chegou tarde: o ${top.rank} já tinha sido coberto. Apanha uma carta sem ver.`,
+          [{ p: a.tp, s: a.ts }].concat(cell ? [cell] : []), idx);
+      } else {
+        room.discard.push(c);
+        room.covers++;
+        if (hasCards) {
+          t.hand[a.ts] = p.hand[a.slot];
+          p.hand[a.slot] = null;
+        } else {
+          t.hand[a.ts] = null;
+        }
+        event(room, 'steal', `${p.name} cobriu com o ${cardText(c)} de ${t.name}` +
+          (hasCards ? ' e deu-lhe uma carta sua!' : '!'), [{ p: a.tp, s: a.ts }], idx);
+        if (cardsLeft(p) === 0 && room.gringoBy === null) declareGringo(room, idx, true);
+        else if (cardsLeft(t) === 0 && room.gringoBy === null) declareGringo(room, a.tp, true);
+      }
+      break;
+    }
+    case 'setOption': {
+      if (!isHost || (room.phase !== 'lobby' && room.phase !== 'end')) return;
+      if (!['multiCover', 'autoImmediate', 'rounds', 'turnTimer'].includes(a.key)) return;
+      if (a.key === 'rounds') {
+        const n = Math.round(Number(a.value));
+        if (!Number.isFinite(n) || n < 0 || n > 20) return err('As rondas têm de ser entre 1 e 20 (ou sem limite).');
+        room.options.rounds = n;
+      } else if (a.key === 'turnTimer') {
+        const n = Math.round(Number(a.value));
+        if (!TURN_TIMERS.includes(n)) return;
+        room.options.turnTimer = n;
+      } else {
+        room.options[a.key] = !!a.value;
+      }
+      const txt = {
+        multiCover: room.options.multiCover ? 'pode-se cobrir a mesma carta várias vezes' : 'só se pode cobrir uma vez (quem chega tarde é penalizado)',
+        autoImmediate: room.options.autoImmediate ? 'quem fica sem cartas acaba logo a ronda' : 'quando alguém fica sem cartas, os outros jogam mais uma vez',
+        rounds: room.options.rounds === 0 ? 'jogo sem limite de rondas' : `o jogo tem ${room.options.rounds} ronda(s)`,
+        turnTimer: room.options.turnTimer ? `cada jogada tem ${room.options.turnTimer} segundos` : 'sem limite de tempo por jogada',
+      }[a.key];
+      event(room, 'info', `Regra alterada: ${txt}.`, [], idx);
+      break;
+    }
+
+    // ----- Poderes das figuras -----
+    case 'qPeek': {
+      if (!myPower('Q') || pend.stage !== 'pick' || !validSlot(a.slot)) return;
+      pend.stage = 'seen';
+      pend.reveal = [{ p: idx, s: a.slot }];
+      event(room, 'peek', `${p.name} está a ver uma das suas cartas.`, [{ p: idx, s: a.slot }], idx);
+      break;
+    }
+    case 'jSwap': {
+      if (!myPower('J') || !validSlot(a.slot)) return;
+      if (!validTarget(room, idx, a.tp, a.ts)) return err('Escolhe uma carta de outro jogador.');
+      const t = room.players[a.tp];
+      [p.hand[a.slot], t.hand[a.ts]] = [t.hand[a.ts], p.hand[a.slot]];
+      event(room, 'jswap', `${p.name} trocou uma carta com ${t.name} (ninguém viu).`,
+        [{ p: idx, s: a.slot }, { p: a.tp, s: a.ts }], idx);
+      finishTurn(room);
+      break;
+    }
+    case 'kPeek': {
+      if (!myPower('K') || pend.stage !== 'pick') return;
+      if (!validTarget(room, idx, a.tp, a.ts)) return err('Escolhe uma carta de outro jogador.');
+      pend.stage = 'decide';
+      pend.target = { p: a.tp, s: a.ts };
+      pend.reveal = [{ p: a.tp, s: a.ts }];
+      event(room, 'peek', `${p.name} está a ver uma carta de ${pname(room, a.tp)}.`, [{ p: a.tp, s: a.ts }], idx);
+      break;
+    }
+    case 'kSwap': {
+      if (!myPower('K') || pend.stage !== 'decide' || !validSlot(a.slot)) return;
+      const tg = pend.target;
+      if (!validTarget(room, idx, tg.p, tg.s)) {
+        pend.stage = 'pick'; pend.target = null; pend.reveal = [];
+        err('Essa carta já não está disponível. Escolhe outra.');
+        break;
+      }
+      const t = room.players[tg.p];
+      [p.hand[a.slot], t.hand[tg.s]] = [t.hand[tg.s], p.hand[a.slot]];
+      event(room, 'kswap', `${p.name} viu a carta de ${t.name} e decidiu trocar!`,
+        [{ p: idx, s: a.slot }, { p: tg.p, s: tg.s }], idx);
+      finishTurn(room);
+      break;
+    }
+    case 'powerDone': {
+      if (!pend || pend.player !== idx) return;
+      if (pend.type === 'K' && pend.stage === 'decide') event(room, 'info', `${p.name} viu a carta e decidiu não trocar.`, [], idx);
+      else if (pend.stage === 'pick') event(room, 'info', `${p.name} não usou o poder.`, [], idx);
+      finishTurn(room);
+      break;
+    }
+    default:
+      return;
+  }
+  broadcast(room);
+}
+
+// Mensagem de chat (jogadores e espetadores). Devolve false se não foi enviada.
+function pushChat(room, who, idx, rawText, err) {
+  const text = String(rawText || '').trim().slice(0, 200);
+  if (!text) return false;
+  const now = Date.now();
+  // Travão simples contra spam: no máximo 1 mensagem a cada 700 ms
+  if (who.lastChat && now - who.lastChat < 700) { err('Calma, estás a escrever rápido demais.'); return false; }
+  who.lastChat = now;
+  room.chat.push({ i: idx, name: idx >= 0 ? who.name : who.name + ' 👁', text, t: now, tok: who.token });
+  if (room.chat.length > 120) room.chat.shift();
+  room.chatId = (room.chatId || 0) + 1;
+  return true;
 }
 
 // ---------- Ligações ----------
@@ -313,332 +885,124 @@ io.on('connection', (socket) => {
     let room;
     if (!code) {
       code = makeCode();
-      room = {
-        code, players: [], hostToken: null, phase: 'lobby', deck: [], discard: [], log: [],
-        round: 0, dealer: -1, turn: 0, drawn: null, pending: null, snapOpen: false, gringoBy: null,
-        autogringo: false, finalTurnsLeft: 0, results: null, fxId: 0, fx: null, covers: 0,
-        // multiCover: pode-se cobrir a mesma carta mais do que uma vez
-        // autoImmediate: quem fica sem cartas acaba logo a ronda (senão os outros jogam mais uma vez)
-        chat: [], chatId: 0, matchOver: false, champions: null,
-        // rounds: 0 = sem limite, senão 1..20
-        options: { multiCover: false, autoImmediate: false, rounds: 5 },
-      };
+      room = newRoom(code);
       rooms.set(code, room);
     } else {
       room = rooms.get(code);
       if (!room) return cb({ error: 'Essa sala não existe. Confirma o código.' });
     }
+    clearTimeout(room.cleanupTimer);
+    room.cleanupTimer = null;
 
-    let p = data.token && room.players.find((x) => x.token === data.token);
+    // Se o mesmo jogador abriu a sala noutro separador, o separador antigo é desligado da sala
+    const kickOld = (oldSid) => {
+      if (!oldSid || oldSid === socket.id) return;
+      const old = io.sockets.sockets.get(oldSid);
+      if (!old) return;
+      if (old.data.voice) io.to(code).emit('voz:saiu', { from: old.id });
+      old.data.code = null;
+      old.data.token = null;
+      old.data.voice = false;
+      old.leave(code);
+      old.emit('kicked');
+    };
+
+    const tok = data.token;
+    let p = tok && room.players.find((x) => x.token === tok);
+    let sp = !p && tok ? room.spectators.find((x) => x.token === tok) : null;
+    let asSpectator = false;
     if (p) {
+      if (p.connected) kickOld(p.socketId);
       p.socketId = socket.id;
       p.voice = false;
       p.muted = false;
       p.cam = false;
+      p.joinedAt = Date.now();
+      p.rttAt = 0;
+      clearGrace(p);
       if (!p.connected) event(room, 'join', `${p.name} voltou a ligar-se.`);
       p.connected = true;
+    } else if (sp) {
+      if (sp.connected) kickOld(sp.socketId);
+      sp.socketId = socket.id;
+      sp.connected = true;
+      sp.name = name;
+      asSpectator = true;
+    } else if (room.phase !== 'lobby' || room.players.length >= MAX_PLAYERS) {
+      // Chegou tarde ou a sala está cheia: entra como espetador
+      sp = { token: crypto.randomUUID(), socketId: socket.id, name, connected: true };
+      room.spectators.push(sp);
+      asSpectator = true;
+      event(room, 'join', `${name} está a ver o jogo.`);
     } else {
-      if (room.phase !== 'lobby') return cb({ error: 'O jogo já começou nesta sala.' });
-      if (room.players.length >= MAX_PLAYERS) return cb({ error: 'Sala cheia (máximo 6 jogadores).' });
-      p = {
-        token: crypto.randomUUID(), socketId: socket.id, name, connected: true,
-        hand: [], peekIdx: [], ready: false, total: 0,
-      };
+      p = makePlayer(crypto.randomUUID(), socket.id, name);
       room.players.push(p);
       if (!room.hostToken) room.hostToken = p.token;
       event(room, 'join', `${p.name} entrou na sala.`);
     }
     socket.data.code = code;
-    socket.data.token = p.token;
+    socket.data.token = (p || sp).token;
     socket.join(code);
-    cb({ ok: true, code, token: p.token });
+    cb({ ok: true, code, token: (p || sp).token, spectator: asSpectator });
     broadcast(room);
   });
 
-  socket.on('action', (a) => {
-    const room = rooms.get(socket.data.code);
-    if (!room || !a) return;
-    const idx = room.players.findIndex((p) => p.token === socket.data.token);
-    if (idx < 0) return;
-    const p = room.players[idx];
-    const err = (m) => socket.emit('toast', { kind: 'error', text: m });
-    const isHost = p.token === room.hostToken;
-    const myTurn = room.phase === 'play' && room.turn === idx;
-    const pend = room.pending;
-    const myPower = (type) => pend && pend.player === idx && pend.type === type;
-    const validSlot = (s) => Number.isInteger(s) && s >= 0 && s < p.hand.length && p.hand[s] !== null;
-
-    switch (a.type) {
-      case 'start':
-      case 'newRound': {
-        if (!isHost) return err('Só o anfitrião pode começar.');
-        if (room.phase !== 'lobby' && room.phase !== 'end') return;
-        if (room.matchOver) return err('O jogo acabou. Começa um jogo novo.');
-        if (connectedCount(room) < MIN_PLAYERS) return err('São precisos pelo menos 2 jogadores.');
-        startRound(room);
-        break;
-      }
-      case 'newMatch': {
-        // Recomeçar do zero: pontos a 0 e volta à sala de espera
-        if (!isHost) return err('Só o anfitrião pode começar um jogo novo.');
-        if (room.phase === 'play' || room.phase === 'peek') return err('Acaba a ronda primeiro.');
-        room.players.forEach((pl) => { pl.total = 0; pl.hand = []; pl.ready = false; pl.peekIdx = []; });
-        room.phase = 'lobby';
-        room.round = 0;
-        room.dealer = -1;
-        room.matchOver = false;
-        room.champions = null;
-        room.results = null;
-        room.drawn = null;
-        room.pending = null;
-        room.discard = [];
-        room.deck = [];
-        room.snapOpen = false;
-        room.covers = 0;
-        room.gringoBy = null;
-        event(room, 'start', `${p.name} começou um jogo novo. Pontos a zero!`);
-        break;
-      }
-      case 'typing': {
-        // Avisa os outros que este jogador está a escrever (expira sozinho)
-        p.typingUntil = Date.now() + 3000;
-        break;
-      }
-      case 'chat': {
-        const text = String(a.text || '').trim().slice(0, 200);
-        if (!text) return;
-        const now = Date.now();
-        // Travão simples contra spam: no máximo 1 mensagem a cada 700 ms
-        if (p.lastChat && now - p.lastChat < 700) return err('Calma, estás a escrever rápido demais.');
-        p.lastChat = now;
-        room.chat.push({ i: idx, name: p.name, text, t: now });
-        if (room.chat.length > 120) room.chat.shift();
-        room.chatId = (room.chatId || 0) + 1;
-        p.typingUntil = 0;
-        break;
-      }
-      case 'peek': {
-        if (room.phase !== 'peek' || p.ready || p.peekIdx.length === 2) return;
-        const sel = Array.isArray(a.slots) ? a.slots : [];
-        if (sel.length !== 2 || sel[0] === sel[1] || !sel.every((s) => Number.isInteger(s) && s >= 0 && s < 4)) return;
-        p.peekIdx = sel;
-        break;
-      }
-      case 'ready': {
-        if (room.phase !== 'peek' || p.peekIdx.length !== 2 || p.ready) return;
-        p.ready = true;
-        if (room.players.every((x) => !x.connected || x.ready)) startPlay(room);
-        break;
-      }
-      case 'draw': {
-        if (!myTurn) return err('Não é a tua vez.');
-        if (room.drawn || pend) return;
-        const c = drawFromDeck(room);
-        if (!c) { endRound(room); break; }
-        room.drawn = c;
-        event(room, 'draw', `${p.name} tirou uma carta do baralho.`, [], idx);
-        break;
-      }
-      case 'swap': {
-        if (!myTurn || !room.drawn || pend) return;
-        if (!validSlot(a.slot)) return;
-        const old = p.hand[a.slot];
-        p.hand[a.slot] = room.drawn;
-        room.discard.push(old);
-        room.snapOpen = true;
-        room.covers = 0;
-        event(room, 'swap', `${p.name} trocou uma carta e jogou ${cardText(old)}.`, [{ p: idx, s: a.slot }], idx);
-        finishTurn(room);
-        break;
-      }
-      case 'discard': {
-        if (!myTurn || !room.drawn || pend) return;
-        const c = room.drawn;
-        room.drawn = null;
-        room.discard.push(c);
-        room.snapOpen = true;
-        room.covers = 0;
-        event(room, 'discard', `${p.name} jogou ${cardText(c)} na mesa.`, [], idx);
-        afterDrawnPlayed(room, idx, c);
-        break;
-      }
-      case 'double': {
-        // Jogar a carta tirada junto com uma carta igual da mão (uma cobre a outra)
-        if (!myTurn || !room.drawn || pend) return;
-        if (!validSlot(a.slot)) return;
-        const c = room.drawn;
-        const mine = p.hand[a.slot];
-        room.drawn = null;
-        room.snapOpen = true;
-        if (mine.rank === c.rank) {
-          p.hand[a.slot] = null;
-          room.discard.push(c, mine);
-          room.covers = 1; // já houve uma carta a cobrir
-          event(room, 'double', `${p.name} jogou um par: ${cardText(c)} + ${cardText(mine)}!`, [{ p: idx, s: a.slot }], idx);
-          if (cardsLeft(p) === 0 && room.gringoBy === null) declareGringo(room, idx, true);
-          afterDrawnPlayed(room, idx, c);
-        } else {
-          room.discard.push(c);
-          room.covers = 0;
-          const cell = penalize(room, idx);
-          event(room, 'fail', `${p.name} tentou fazer par mas enganou-se (${cardText(mine)} ≠ ${c.rank}). Apanha uma carta sem ver.`,
-            [{ p: idx, s: a.slot }].concat(cell ? [cell] : []), idx);
-          finishTurn(room);
-        }
-        break;
-      }
-      case 'gringo': {
-        if (!myTurn || room.drawn || pend) return;
-        if (room.gringoBy !== null) return err('Já alguém disse Gringo.');
-        declareGringo(room, idx, false);
-        if (room.phase === 'play') advance(room);
-        break;
-      }
-      case 'snap': {
-        // Cobrir a carta da mesa com uma carta igual da própria mão
-        if (room.phase !== 'play') return;
-        if (idx === room.gringoBy) return err('Disseste Gringo: as tuas cartas estão bloqueadas.');
-        if (!room.snapOpen || !room.discard.length) return err('Ainda não há carta na mesa para cobrir.');
-        if (!validSlot(a.slot)) return;
-        const top = room.discard[room.discard.length - 1];
-        const c = p.hand[a.slot];
-        if (c.rank !== top.rank) {
-          const cell = penalize(room, idx);
-          event(room, 'fail', `${p.name} enganou-se (mostrou ${cardText(c)}, não é ${top.rank}) e apanha uma carta sem ver.`,
-            [{ p: idx, s: a.slot }].concat(cell ? [cell] : []), idx);
-        } else if (coverClosed(room)) {
-          const cell = penalize(room, idx);
-          event(room, 'fail', `${p.name} chegou tarde: o ${top.rank} já tinha sido coberto. Fica com o ${cardText(c)} e apanha uma carta sem ver.`,
-            [{ p: idx, s: a.slot }].concat(cell ? [cell] : []), idx);
-        } else {
-          room.discard.push(c);
-          p.hand[a.slot] = null;
-          room.covers++;
-          event(room, 'snap', `${p.name} cobriu com ${cardText(c)}!`, [], idx);
-          if (cardsLeft(p) === 0 && room.gringoBy === null) declareGringo(room, idx, true);
-        }
-        break;
-      }
-      case 'snapOther': {
-        // Cobrir a carta da mesa com uma carta igual de OUTRO jogador e dar-lhe uma carta nossa
-        if (room.phase !== 'play') return;
-        if (idx === room.gringoBy) return err('Disseste Gringo: as tuas cartas estão bloqueadas.');
-        if (!room.snapOpen || !room.discard.length) return err('Ainda não há carta na mesa para cobrir.');
-        if (!validTarget(room, idx, a.tp, a.ts)) return err('Não podes usar essa carta.');
-        const hasCards = cardsLeft(p) > 0;
-        if (hasCards && !validSlot(a.slot)) return err('Escolhe a carta tua que lhe vais dar.');
-        const t = room.players[a.tp];
-        const top = room.discard[room.discard.length - 1];
-        const c = t.hand[a.ts];
-        if (c.rank !== top.rank) {
-          const cell = penalize(room, idx);
-          event(room, 'fail', `${p.name} tentou cobrir com uma carta de ${t.name}, mas era ${cardText(c)}. Apanha uma carta sem ver.`,
-            [{ p: a.tp, s: a.ts }].concat(cell ? [cell] : []), idx);
-        } else if (coverClosed(room)) {
-          const cell = penalize(room, idx);
-          event(room, 'fail', `${p.name} chegou tarde: o ${top.rank} já tinha sido coberto. Apanha uma carta sem ver.`,
-            [{ p: a.tp, s: a.ts }].concat(cell ? [cell] : []), idx);
-        } else {
-          room.discard.push(c);
-          room.covers++;
-          if (hasCards) {
-            t.hand[a.ts] = p.hand[a.slot];
-            p.hand[a.slot] = null;
-          } else {
-            t.hand[a.ts] = null;
-          }
-          event(room, 'steal', `${p.name} cobriu com o ${cardText(c)} de ${t.name}` +
-            (hasCards ? ' e deu-lhe uma carta sua!' : '!'), [{ p: a.tp, s: a.ts }], idx);
-          if (cardsLeft(p) === 0 && room.gringoBy === null) declareGringo(room, idx, true);
-          else if (cardsLeft(t) === 0 && room.gringoBy === null) declareGringo(room, a.tp, true);
-        }
-        break;
-      }
-      case 'setOption': {
-        if (!isHost || (room.phase !== 'lobby' && room.phase !== 'end')) return;
-        if (!['multiCover', 'autoImmediate', 'rounds'].includes(a.key)) return;
-        if (a.key === 'rounds') {
-          const n = Math.round(Number(a.value));
-          if (!Number.isFinite(n) || n < 0 || n > 20) return err('As rondas têm de ser entre 1 e 20 (ou sem limite).');
-          room.options.rounds = n;
-        } else {
-          room.options[a.key] = !!a.value;
-        }
-        const txt = {
-          multiCover: room.options.multiCover ? 'pode-se cobrir a mesma carta várias vezes' : 'só se pode cobrir uma vez (quem chega tarde é penalizado)',
-          autoImmediate: room.options.autoImmediate ? 'quem fica sem cartas acaba logo a ronda' : 'quando alguém fica sem cartas, os outros jogam mais uma vez',
-          rounds: room.options.rounds === 0 ? 'jogo sem limite de rondas' : `o jogo tem ${room.options.rounds} ronda(s)`,
-        }[a.key];
-        event(room, 'info', `Regra alterada: ${txt}.`, [], idx);
-        break;
-      }
-
-      // ----- Poderes das figuras -----
-      case 'qPeek': {
-        if (!myPower('Q') || pend.stage !== 'pick' || !validSlot(a.slot)) return;
-        pend.stage = 'seen';
-        pend.reveal = [{ p: idx, s: a.slot }];
-        event(room, 'peek', `${p.name} está a ver uma das suas cartas.`, [{ p: idx, s: a.slot }], idx);
-        break;
-      }
-      case 'jSwap': {
-        if (!myPower('J') || !validSlot(a.slot)) return;
-        if (!validTarget(room, idx, a.tp, a.ts)) return err('Escolhe uma carta de outro jogador.');
-        const t = room.players[a.tp];
-        [p.hand[a.slot], t.hand[a.ts]] = [t.hand[a.ts], p.hand[a.slot]];
-        event(room, 'jswap', `${p.name} trocou uma carta com ${t.name} (ninguém viu).`,
-          [{ p: idx, s: a.slot }, { p: a.tp, s: a.ts }], idx);
-        finishTurn(room);
-        break;
-      }
-      case 'kPeek': {
-        if (!myPower('K') || pend.stage !== 'pick') return;
-        if (!validTarget(room, idx, a.tp, a.ts)) return err('Escolhe uma carta de outro jogador.');
-        pend.stage = 'decide';
-        pend.target = { p: a.tp, s: a.ts };
-        pend.reveal = [{ p: a.tp, s: a.ts }];
-        event(room, 'peek', `${p.name} está a ver uma carta de ${pname(room, a.tp)}.`, [{ p: a.tp, s: a.ts }], idx);
-        break;
-      }
-      case 'kSwap': {
-        if (!myPower('K') || pend.stage !== 'decide' || !validSlot(a.slot)) return;
-        const tg = pend.target;
-        if (!validTarget(room, idx, tg.p, tg.s)) {
-          pend.stage = 'pick'; pend.target = null; pend.reveal = [];
-          err('Essa carta já não está disponível. Escolhe outra.');
-          break;
-        }
-        const t = room.players[tg.p];
-        [p.hand[a.slot], t.hand[tg.s]] = [t.hand[tg.s], p.hand[a.slot]];
-        event(room, 'kswap', `${p.name} viu a carta de ${t.name} e decidiu trocar!`,
-          [{ p: idx, s: a.slot }, { p: tg.p, s: tg.s }], idx);
-        finishTurn(room);
-        break;
-      }
-      case 'powerDone': {
-        if (!pend || pend.player !== idx) return;
-        if (pend.type === 'K' && pend.stage === 'decide') event(room, 'info', `${p.name} viu a carta e decidiu não trocar.`, [], idx);
-        else if (pend.stage === 'pick') event(room, 'info', `${p.name} não usou o poder.`, [], idx);
-        finishTurn(room);
-        break;
-      }
-      default:
-        return;
-    }
-    broadcast(room);
-  });
-
-  // ---------- Voz: sinalização ----------
-  const voiceCtx = () => {
+  const ctx = () => {
     const room = rooms.get(socket.data.code);
     if (!room) return null;
     const p = room.players.find((x) => x.token === socket.data.token);
     return p ? { room, p } : null;
   };
 
+  socket.on('action', (a) => {
+    const room = rooms.get(socket.data.code);
+    if (!room || !a || typeof a !== 'object') return;
+    const err = (m) => socket.emit('toast', { kind: 'error', text: m });
+    const idx = room.players.findIndex((p) => p.token === socket.data.token);
+    if (idx >= 0) return handleAction(room, idx, a, err);
+
+    // Espetadores só podem escrever no chat e sentar-se (na sala de espera, se houver lugar)
+    const si = room.spectators.findIndex((x) => x.token === socket.data.token);
+    if (si < 0) return;
+    const sp = room.spectators[si];
+    if (a.type === 'chat') {
+      if (pushChat(room, sp, -1, a.text, err)) broadcast(room);
+    } else if (a.type === 'sit') {
+      if (room.phase !== 'lobby') return err('Só podes sentar-te na sala de espera.');
+      if (room.players.length >= MAX_PLAYERS) return err('A sala está cheia.');
+      room.spectators.splice(si, 1);
+      const p = makePlayer(sp.token, sp.socketId, sp.name);
+      room.players.push(p);
+      if (!room.hostToken) room.hostToken = p.token;
+      event(room, 'join', `${p.name} sentou-se à mesa.`);
+      broadcast(room);
+    }
+  });
+
+  // Reações que voam pelo ecrã (não vão para o registo nem para o chat)
+  socket.on('react', (emoji) => {
+    const c = ctx();
+    if (!c || !REACTIONS.includes(emoji)) return;
+    const now = Date.now();
+    if (c.p.lastReact && now - c.p.lastReact < 250) return;
+    c.p.lastReact = now;
+    io.to(c.room.code).emit('react', { i: c.room.players.indexOf(c.p), emoji });
+  });
+
+  // Qualidade da ligação: o cliente mede o tempo de ida e volta ao servidor e diz-nos
+  socket.on('rtt', (_, ack) => { if (typeof ack === 'function') ack(); });
+  socket.on('net', (m) => {
+    const c = ctx();
+    if (!c || !m || typeof m.rtt !== 'number' || !Number.isFinite(m.rtt)) return;
+    c.p.rtt = Math.max(0, Math.min(9999, Math.round(m.rtt)));
+    c.p.rttAt = Date.now();
+    if (netQuality(c.p) !== c.p.qSeen) broadcast(c.room);
+  });
+
+  // ---------- Voz: sinalização ----------
   socket.on('voz:entrar', (data, cb) => {
     cb = typeof cb === 'function' ? cb : () => {};
-    const c = voiceCtx();
+    const c = ctx();
     if (!c) return cb({ error: 'Sem sala.' });
     c.p.voice = true;
     c.p.muted = false;
@@ -663,7 +1027,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('voz:mudo', (muted) => {
-    const c = voiceCtx();
+    const c = ctx();
     if (!c || !c.p.voice) return;
     c.p.muted = !!muted;
     broadcast(c.room);
@@ -671,14 +1035,14 @@ io.on('connection', (socket) => {
 
   // Câmara: só quem está na voz (o vídeo viaja nas mesmas ligações do áudio)
   socket.on('voz:cam', (on) => {
-    const c = voiceCtx();
+    const c = ctx();
     if (!c || !c.p.voice) return;
     c.p.cam = !!on;
     broadcast(c.room);
   });
 
   socket.on('voz:sair', () => {
-    const c = voiceCtx();
+    const c = ctx();
     if (!socket.data.voice) return;
     socket.data.voice = false;
     socket.to(socket.data.code).emit('voz:saiu', { from: socket.id });
@@ -695,6 +1059,14 @@ io.on('connection', (socket) => {
     if (socket.data.voice && socket.data.code) io.to(socket.data.code).emit('voz:saiu', { from: socket.id });
     const room = rooms.get(socket.data.code);
     if (!room) return;
+
+    const si = room.spectators.findIndex((x) => x.token === socket.data.token && x.socketId === socket.id);
+    if (si >= 0) {
+      room.spectators.splice(si, 1);
+      broadcast(room);
+      return;
+    }
+
     const idx = room.players.findIndex((p) => p.token === socket.data.token);
     if (idx < 0) return;
     const p = room.players[idx];
@@ -706,30 +1078,41 @@ io.on('connection', (socket) => {
     if (room.phase === 'lobby') {
       room.players.splice(idx, 1);
       event(room, 'leave', `${p.name} saiu da sala.`);
+      if (p.token === room.hostToken) transferHost(room);
     } else {
+      // Em jogo: tem 15 segundos para voltar antes de perder a vez
       p.connected = false;
-      event(room, 'leave', `${p.name} desligou-se.`);
-      if (room.phase === 'peek' && room.players.every((x) => !x.connected || x.ready) && connectedCount(room) > 0) {
-        startPlay(room);
-      } else if (room.phase === 'play' && room.turn === idx) {
-        if (room.drawn) { room.discard.push(room.drawn); room.snapOpen = true; }
-        finishTurn(room);
-      }
+      event(room, 'leave', `${p.name} desligou-se. Tem ${GRACE_MS / 1000} segundos para voltar.`);
+      armGrace(room, p);
     }
-    if (p.token === room.hostToken) {
-      const next = room.players.find((x) => x.connected);
-      room.hostToken = next ? next.token : null;
-    }
-    if (connectedCount(room) === 0) {
-      setTimeout(() => {
-        if (rooms.get(room.code) === room && connectedCount(room) === 0) rooms.delete(room.code);
-      }, 10 * 60 * 1000);
-    } else {
-      broadcast(room);
-    }
+    if (humanCount(room) === 0) scheduleCleanup(room);
+    broadcast(room);
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`Gringo online a correr em http://localhost:${PORT}`);
-});
+// Quem deixou de dar sinal (rede a falhar) passa a vermelho para os outros
+setInterval(() => {
+  rooms.forEach((room) => {
+    if (room.players.some((p) => !p.bot && netQuality(p) !== p.qSeen)) broadcast(room);
+  });
+}, 4000);
+
+// ---------- Arranque e fecho ----------
+async function shutdown() {
+  rooms.forEach((room) => store.saveRoom(room.code, () => snapshot(room)));
+  try { await Promise.race([store.flush(), new Promise((r) => setTimeout(r, 4000))]); } catch (e) { /* segue */ }
+  process.exit(0);
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+(async () => {
+  const snaps = await store.init();
+  snaps.forEach(restoreRoom);
+  server.listen(PORT, () => {
+    console.log(`Gringo online a correr em http://localhost:${PORT}`);
+    console.log(`Armazenamento: ${store.kind}` + (rooms.size ? ` · ${rooms.size} sala(s) restaurada(s)` : ''));
+  });
+})();
+
+module.exports = { rooms };

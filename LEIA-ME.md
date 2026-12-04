@@ -73,3 +73,41 @@ Carrega no microfone 🎙️ no topo para entrar na conversa de voz. Os jogadore
 [{"urls":"stun:stun.l.google.com:19302"},{"urls":"turn:o.teu.turn:443","username":"utilizador","credential":"palavra-passe"}]
 ```
 
+
+## Novidades
+
+### Voz e câmara (botão ⚙️ no topo)
+
+- **Escolher microfone, câmara e colunas.** A escolha fica guardada no browser. Escolher as colunas só funciona no Chrome e no Edge.
+- **Silenciar só para ti:** o 🔇 junto ao nome do jogador (lista, lugar ou câmara ampliada). Fica guardado pelo nome.
+- **Falar só com uma tecla premida** (por defeito `V`, podes mudar). No telemóvel, segura o botão 🎙️. A tecla `M` continua a silenciar tudo.
+- **Câmaras:** clica numa para a ver maior. Nas definições escolhes entre quadradinhos na barra lateral ou por cima do lugar de cada jogador (por defeito, este último no telemóvel).
+- **Bolinha de qualidade** junto a cada nome: verde, amarela ou vermelha. Junta o tempo de resposta de cada pessoa ao servidor com a qualidade da ligação de voz direta contigo. Passa o rato por cima para ver os números.
+- **Reações** (botões por baixo das tuas cartas, ou os emojis do chat) voam a partir do lugar de quem as envia.
+
+### Robustez
+
+- **15 segundos de graça:** se a ligação de alguém cair, a vez dele espera 15 s antes de ser saltada. Quem volta nesse tempo continua como se nada fosse.
+- **Identidade guardada:** a tua identidade na sala fica no browser (não só no separador). Se fechares o separador, abre o link outra vez ou usa "Voltar à sala" na página inicial. Para testar sozinho com dois separadores no mesmo PC, abre o segundo com `?aba=2` no fim do endereço (por exemplo `http://localhost:3000/?aba=2`). Sem isso, o separador mais recente fica com a sala e o outro é desligado.
+- **Salas que sobrevivem a reinícios.** O servidor guarda as salas e o ranking:
+  - **Upstash Redis (recomendado no Render gratuito).** Cria uma base grátis em https://upstash.com e, no Render, define `UPSTASH_REDIS_REST_URL` e `UPSTASH_REDIS_REST_TOKEN`.
+  - **Ficheiro** (por defeito, `data/gringo-data.json`, ou o que puseres em `DATA_FILE`). Chega no teu computador. No Render gratuito o disco é apagado quando o serviço adormece, por isso aí usa o Upstash.
+  - `DATA_FILE=none` desliga o armazenamento.
+  - Depois de um reinício, os jogadores têm 60 s para voltar antes de perderem a vez. O servidor também guarda tudo ao receber o sinal de desligar.
+- **Aviso de "é a tua vez"** com som, título do separador a piscar e (se ligares nas definições) notificação do sistema.
+- **Tempo por jogada** (opcional, o anfitrião escolhe 20 a 90 s). Quem não joga a tempo perde a vez e a carta tirada vai para a mesa, sem poder.
+
+### Jogo
+
+- **Espetadores:** quem chega com o jogo a decorrer (ou com a mesa cheia) vê a mesa e pode escrever no chat. Na sala de espera pode sentar-se se houver lugar. Não usam voz nem câmara.
+- **Bots:** o anfitrião junta bots na sala de espera (🤖 Adicionar bot). Só usam o que um jogador veria (as cartas que espreitaram, as que puseram na mão) e tentam cobrir a mesa com reflexos humanos. Com um bot já podes jogar sozinho.
+- **Revanche:** no fim do jogo, o anfitrião carrega em 🔁 Revanche e começa logo outro jogo com os mesmos jogadores. Os outros podem pedir revanche.
+- **Ranking (🏅):** guarda as partidas acabadas com 2 ou mais pessoas (os bots não contam): jogos, vitórias, percentagem e pontos por ronda. Se um bot ficar à frente, ninguém ganha esse jogo.
+
+### Telemóvel
+
+O ecrã de jogo foi adaptado a telemóveis: adversários em duas colunas, cartas e botões com tamanho de toque, barra de topo compacta, avisos no topo. Foi testado com um simulador de telemóvel (390×844) com 6 jogadores e 6 câmaras ligadas, mas **não num telemóvel de verdade**. Se algo ficar estranho num aparelho concreto, diz-me qual.
+
+### Testes
+
+Os testes que usei estão na pasta de trabalho da conversa, não neste projeto. Para as variáveis `BOT_SCALE` (bots mais rápidos) e `GRACE_MS` (tempo de graça) existem no servidor só para testes.
