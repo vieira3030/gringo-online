@@ -387,7 +387,10 @@ const myTurn = () => S && S.phase === 'play' && S.turn === S.me;
 const myPending = () => S && S.pending && S.pending.player === S.me;
 const visibleCount = (hand) => hand.filter((c) => c && !c.hidden).length;
 // Pode-se cobrir a carta da mesa neste momento?
-const canCover = () => S && S.me >= 0 && S.phase === 'play' && S.snapOpen && S.discardTop && S.gringoBy !== S.me && !myPending();
+const mesaAberta = () => S && S.me >= 0 && S.phase === 'play' && S.snapOpen && S.discardTop && S.gringoBy !== S.me;
+const canCover = () => mesaAberta() && !myPending();
+// Tenho um poder por usar e ainda posso cobrir a mesa com outra carta igual
+const cobrirComPoder = () => myPending() && mesaAberta() && S.players[S.me].hand.some(Boolean);
 const coverClosed = () => S && !S.options.multiCover && S.covers >= 1;
 
 function cardEl(c, size = '', p, s) {
@@ -425,8 +428,10 @@ function onStateChange() {
     atualizaCartaGrande.ultima = null;
     if (!s.pending) escondeCartaGrande();
   }
-  if (!(myTurn() && s.drawn && !s.pending)) mode = null;
+  if (!(myTurn() && s.drawn && !s.pending) && !cobrirComPoder()) mode = null;
   if (mode === 'snap' && !s.snapOpen) mode = null;
+  // depois de a carta ir mesmo para a mesa, sai-se do modo de cobrir
+  if (mode === 'snap' && prevS && s.discardCount !== prevS.discardCount) mode = null;
   if (s.phase !== 'peek') peekSel = [];
   const ck = s.discardTop ? s.discardTop.rank + s.discardTop.suit + s.discardCount : '';
   if (ck !== coverKey || !canCover()) coverSel = null;
@@ -1133,6 +1138,9 @@ function renderMySeat() {
         coverSel = null;
         act('snapOther', { tp: cs.p, ts: cs.s, slot: i });
       });
+    } else if (mode === 'snap' && cobrirComPoder()) {
+      // estou a usar um poder, mas quero primeiro pôr outra carta igual por cima
+      click('c-snap', `Jogar esta carta igual à mesa (${s.discardTop.rank})`, () => act('snap', { slot: i }));
     } else if (myPending()) {
       if (pend.type === 'Q' && pend.stage === 'pick') click('c-power', 'Ver esta carta', () => act('qPeek', { slot: i }));
       if (pend.type === 'J') {
@@ -1162,6 +1170,12 @@ function renderMySeat() {
     a.appendChild(btn('✕ Cancelar', () => { coverSel = null; render(); }, 'secondary'));
   } else if (s.phase === 'play') {
     if (myPending()) {
+      // dá para despachar outra carta igual à da mesa sem perder o poder
+      if (cobrirComPoder()) {
+        a.appendChild(btn(mode === 'snap' ? '✕ Cancelar' : `⚡ Também tenho um ${s.discardTop.rank}`,
+          () => { mode = mode === 'snap' ? null : 'snap'; Sound.play('click'); render(); },
+          mode === 'snap' ? 'active' : 'secondary'));
+      }
       if (pend.type === 'Q' && pend.stage === 'pick') a.appendChild(btn('Não usar o poder', () => act('powerDone')));
       if (pend.type === 'Q' && pend.stage === 'seen') a.appendChild(btn('✓ Feito, já memorizei', () => act('powerDone'), 'primary'));
       if (pend.type === 'J') {
@@ -1260,21 +1274,27 @@ function renderPrompt() {
     icon = '🎯'; cls = 'warn';
     html = `Vais cobrir o <b>${s.discardTop.rank}</b> com a carta de <b>${esc(s.players[coverSel.p].name)}</b>. Agora clica na carta <b>tua</b> que lhe vais dar.<span class="hint">Se a carta dele não for ${s.discardTop.rank}, apanhas uma carta sem ver.</span>`;
   } else if (s.phase === 'play') {
-    if (myPending()) {
+    if (myPending() && mode === 'snap') {
+      icon = '⚡'; cls = 'warn';
+      html = `Clica na tua carta <b>${s.discardTop.rank}</b> para a pôr por cima. <span class="hint">O poder do ${POWER_NAME[pend.type]} fica à tua espera a seguir.</span>`;
+    } else if (myPending()) {
       cls = 'power';
       if (pend.type === 'Q') {
         icon = '♛';
         html = pend.stage === 'pick'
           ? '<b>Poder da Dama:</b> clica numa das <b>tuas</b> cartas para a veres.'
+            + (cobrirComPoder() ? `<span class="hint">⚡ Tens outro ${S.discardTop.rank}? Podes pô-lo por cima primeiro, sem perder o poder.</span>` : '')
           : '<b>Memoriza a carta</b> e carrega em <b>Feito</b>.';
       } else if (pend.type === 'J') {
         icon = '♞';
         const step = jSel.mine === null ? 'Escolhe primeiro uma carta <b>tua</b>.' : (jSel.other === null ? 'Agora escolhe uma carta de <b>outro jogador</b>.' : 'Carrega em <b>Trocar as cartas</b> para confirmar.');
-        html = `<b>Poder do Valete:</b> trocas uma carta tua com uma de outro jogador, sem ninguém ver. <span class="hint">${step}</span>`;
+        html = `<b>Poder do Valete:</b> trocas uma carta tua com uma de outro jogador, sem ninguém ver. <span class="hint">${step}</span>` +
+          (cobrirComPoder() ? `<span class="hint">⚡ Tens outro ${S.discardTop.rank}? Podes pô-lo por cima primeiro, sem perder o poder.</span>` : '');
       } else {
         icon = '♚';
         html = pend.stage === 'pick'
           ? '<b>Poder do Rei:</b> clica numa carta de <b>outro jogador</b> para a veres.'
+            + (cobrirComPoder() ? `<span class="hint">⚡ Tens outro ${S.discardTop.rank}? Podes pô-lo por cima primeiro, sem perder o poder.</span>` : '')
           : `Estás a ver a carta de <b>${esc(s.players[pend.target.p].name)}</b>. Para ficares com ela, clica na carta <b>tua</b> que lhe queres dar. <span class="hint">Ou carrega em <b>Não trocar</b>.</span>`;
       }
     } else if (pend) {
