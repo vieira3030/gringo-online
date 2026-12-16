@@ -155,3 +155,6 @@ Na sala de espera escolhe-se **🙂 Fácil**, **😐 Normal** ou **😈 Difícil
 - **Carta espreitada em grande.** Ao usar a Dama ou o Rei, a carta aparece ampliada no meio do ecrã com "memoriza!", em vez de só acender na mão. Desaparece quando acabas o poder.
 
 - **Cobrir sem perder o poder.** Se jogares uma figura e tiveres outra igual na mão (dois Valetes, por exemplo), aparece o botão "⚡ Também tenho um J": pões a segunda por cima, ficas com menos uma carta, e o poder continua à tua espera para usares a seguir. Vale para a Dama, o Valete e o Rei.
+
+- **Botão de sair** (🚪 no canto superior direito): volta ao ecrã inicial. Pede confirmação e avisa se estás a meio de uma ronda. As tuas cartas voltam ao baralho e os outros continuam a jogar; podes voltar a entrar com o código da sala.
+- **Os bots já não deitam fora os reis vermelhos.** Antes cobriam a mesa com um K♥ ou K♦ como se fosse um rei qualquer, quando na verdade vale −3 e é a melhor carta do jogo.

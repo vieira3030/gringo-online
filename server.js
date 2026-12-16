@@ -801,6 +801,20 @@ function handleAction(room, idx, a, err) {
       }
       break;
     }
+    case 'leave': {
+      // O jogador sai por vontade própria e volta ao ecrã inicial
+      const nome = p.name;
+      removePlayerAt(room, idx);
+      event(room, 'leave', `${nome} saiu do jogo.`);
+      const sock = p.socketId && io.sockets.sockets.get(p.socketId);
+      if (sock) {
+        sock.leave(room.code);
+        sock.data.token = null;
+        sock.data.code = null;
+      }
+      if (connectedCount(room) === 0 && !room.players.some((x) => !x.bot)) scheduleCleanup(room);
+      break;
+    }
     case 'removeBot': {
       if (!isHost || room.phase !== 'lobby') return;
       const t = room.players[a.index];
@@ -1173,6 +1187,13 @@ io.on('connection', (socket) => {
     const sp = room.spectators[si];
     if (a.type === 'chat') {
       if (pushChat(room, sp, -1, a.text, err)) broadcast(room);
+    } else if (a.type === 'leave') {
+      const i = room.spectators.indexOf(sp);
+      if (i >= 0) room.spectators.splice(i, 1);
+      socket.leave(room.code);
+      socket.data.token = null;
+      socket.data.code = null;
+      broadcast(room);
     } else if (a.type === 'wantPlay') {
       if (room.players.length >= MAX_PLAYERS && !sp.wants) return err('A mesa está cheia. Fico atento a lugares livres.');
       sp.wants = !sp.wants;

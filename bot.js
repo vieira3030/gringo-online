@@ -186,7 +186,9 @@ function snapSlot(room, idx) {
   const top = room.discard[room.discard.length - 1];
   for (const s of slots(p)) {
     const k = known(p, s);
-    if (k && k.rank === top.rank) return s;
+    // Nunca cobre com um rei vermelho: vale -3, é a melhor carta do jogo.
+    // Deitá-lo fora só para ficar com menos uma carta faz subir os pontos.
+    if (k && k.rank === top.rank && cardValue(k) >= 0) return s;
   }
   return -1;
 }
