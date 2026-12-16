@@ -419,7 +419,12 @@ function cardEl(c, size = '', p, s) {
 function onStateChange() {
   const s = S;
   const pKey = s.pending ? `${s.pending.type}${s.pending.player}${s.pending.stage}` : '';
-  if (pKey !== lastPendingKey) { jSel = { mine: null, other: null }; lastPendingKey = pKey; }
+  if (pKey !== lastPendingKey) {
+    jSel = { mine: null, other: null };
+    lastPendingKey = pKey;
+    atualizaCartaGrande.ultima = null;
+    if (!s.pending) escondeCartaGrande();
+  }
   if (!(myTurn() && s.drawn && !s.pending)) mode = null;
   if (mode === 'snap' && !s.snapOpen) mode = null;
   if (s.phase !== 'peek') peekSel = [];
@@ -474,6 +479,41 @@ function onStateChange() {
 }
 
 /* Animações e avisos para cada evento do servidor */
+/* ---------------- Anúncio grande no meio do ecrã ---------------- */
+let anuncioTimer = null;
+// Mostra um cartaz grande durante uns segundos (poderes, pares, coberturas...)
+function anuncio(icone, titulo, sub, cor = '', ms = 2000) {
+  const el0 = $('anuncio');
+  clearTimeout(anuncioTimer);
+  el0.className = 'anuncio ' + cor;
+  el0.innerHTML = `<span class="an-ico">${icone}</span><div><div class="an-tit">${esc(titulo)}</div>` +
+    (sub ? `<div class="an-sub">${esc(sub)}</div>` : '') + '</div>';
+  void el0.offsetWidth;
+  el0.classList.add('entra');
+  anuncioTimer = setTimeout(() => {
+    el0.classList.add('sai');
+    setTimeout(() => el0.classList.add('hidden'), 320);
+  }, ms);
+}
+
+// Mostra em grande a carta que acabei de espreitar (poder da Dama ou do Rei)
+function mostraCartaGrande(carta, etiqueta) {
+  // o anúncio sai da frente, para não tapar a carta
+  clearTimeout(anuncioTimer);
+  $('anuncio').classList.add('hidden');
+  const z = $('zoomCarta');
+  z.classList.remove('hidden');
+  z.innerHTML = '';
+  const c = cardEl(carta);
+  c.classList.add('lg');
+  z.appendChild(c);
+  z.appendChild(el('div', 'zc-label', etiqueta));
+}
+function escondeCartaGrande() {
+  $('zoomCarta').classList.add('hidden');
+  $('zoomCarta').innerHTML = '';
+}
+
 /* ---------------- Cartas a voarem ---------------- */
 // Faz uma cópia da carta voar de um sítio para o outro. Serve para se perceber
 // quem deu o quê a quem: trocas do Valete e do Rei, coberturas e penalizações.
@@ -623,26 +663,44 @@ function applyFx() {
     case 'snap':
     case 'double':
       Sound.play('good');
+      anuncio(fx.kind === 'double' ? '🃏' : '⚡',
+        fx.kind === 'double' ? 'PAR!' : 'COBERTA!',
+        `${S.players[fx.actor] ? S.players[fx.actor].name : ''} ficou com menos uma carta`, 'bom', 1600);
       if (discard) { anim('fx-land', [discard]); setTimeout(() => anim('fx-good', [discard]), 50); }
       toast(fx.text, 'success', fx.kind === 'snap' ? '⚡' : '🃏');
       break;
-    case 'steal':
+    case 'steal': {
       Sound.play('good');
+      const dono = (fx.cells || [])[0];
+      const nomeDono = dono && S.players[dono.p] ? S.players[dono.p].name : '';
+      anuncio('🎯', 'COBRIU COM A CARTA DE OUTRO',
+        `${S.players[fx.actor] ? S.players[fx.actor].name : ''} tirou a carta a ${nomeDono}`, 'bom', 2000);
       if (discard) { anim('fx-land', [discard]); setTimeout(() => anim('fx-good', [discard]), 50); }
       anim('fx-swap', cellEls);
       if (!mine && involvesMe) toast(`${S.players[fx.actor].name} cobriu com uma carta tua e deu-te outra em troca!`, 'power', '🎯');
       else toast(fx.text, 'success', '🎯');
       break;
+    }
     case 'fail':
       Sound.play('bad');
+      anuncio('❌', 'ENGANOU-SE', `${S.players[fx.actor] ? S.players[fx.actor].name : ''} apanha uma carta sem ver`, 'mau', 1800);
       anim('fx-bad', cellEls);
       toast(fx.text, 'error', '❌');
       break;
-    case 'power':
+    case 'power': {
       Sound.play('power');
+      const tipo = (S.pending && S.pending.type) || '';
+      const quem = S.players[fx.actor] ? S.players[fx.actor].name : '';
+      const txt = {
+        Q: ['♛', 'PODER DA DAMA', `${quem} vai ver uma carta sua`],
+        J: ['♞', 'PODER DO VALETE', `${quem} troca uma carta às cegas`],
+        K: ['♚', 'PODER DO REI', `${quem} espreita uma carta e decide`],
+      }[tipo];
+      if (txt) anuncio(txt[0], txt[1], txt[2], 'poder', 2200);
       if (discard) anim('fx-land', [discard]);
       if (!mine) toast(fx.text, 'power', '✨');
       break;
+    }
     case 'peek':
       Sound.play('power');
       anim('fx-flip', cellEls);
@@ -650,15 +708,24 @@ function applyFx() {
       if (!mine && involvesMe) toast(fx.text.replace('uma carta de ' + S.players[S.me].name, 'uma carta TUA'), 'power', '👁');
       break;
     case 'jswap':
-    case 'kswap':
+    case 'kswap': {
       Sound.play('power');
+      const quem2 = S.players[fx.actor] ? S.players[fx.actor].name : '';
+      const outro = (fx.cells || []).map((c) => c.p).find((pp) => pp !== fx.actor);
+      const nomeOutro = S.players[outro] ? S.players[outro].name : 'outro jogador';
+      anuncio(fx.kind === 'kswap' ? '👑' : '🔀',
+        fx.kind === 'kswap' ? 'O REI TROCOU!' : 'TROCA ÀS CEGAS',
+        `${quem2} ↔ ${nomeOutro}`, 'poder', 2000);
       anim('fx-swap', cellEls);
       if (!mine && involvesMe) toast(`${S.players[fx.actor].name} trocou uma carta contigo!`, 'power', '🔀');
       else if (!mine) toast(fx.text, 'power', fx.kind === 'kswap' ? '👑' : '🔀');
       break;
+    }
     case 'gringo':
     case 'auto':
       Sound.play('gringo');
+      anuncio('📣', fx.kind === 'auto' ? 'AUTOGRINGO!' : 'GRINGO!',
+        `${S.players[fx.actor] ? S.players[fx.actor].name : ''} — última volta para os outros`, 'mau', 2600);
       toast(fx.text, 'error', '📣');
       break;
     case 'match':
@@ -720,6 +787,7 @@ function render() {
   renderLog();
   renderChat();
   renderProgress();
+  atualizaCartaGrande();
 
   const gb = $('gringoBanner');
   if (s.phase === 'play' && s.gringoBy !== null) {
@@ -1128,6 +1196,29 @@ function renderMySeat() {
       a.appendChild(btn('🏆 Ver resultados', showResults, 'secondary'));
       if (s.isHost) a.appendChild(btn('Próxima ronda ▶', () => act('newRound'), 'primary'));
     }
+  }
+}
+
+// Enquanto o poder mostra uma carta, ela aparece em grande no meio do ecrã
+function atualizaCartaGrande() {
+  const s = S;
+  const pend = s.pending;
+  if (!pend || pend.player !== s.me) return escondeCartaGrande();
+  let achada = null;
+  let etiqueta = '';
+  s.players.forEach((p, i) => {
+    p.hand.forEach((c) => {
+      if (c && c.peeking && !c.hidden) {
+        achada = c;
+        etiqueta = i === s.me ? '👁 A tua carta — memoriza!' : `👁 Carta de ${esc(p.name)} — memoriza!`;
+      }
+    });
+  });
+  if (!achada) return escondeCartaGrande();
+  const chave = etiqueta + achada.rank + achada.suit;
+  if (atualizaCartaGrande.ultima !== chave) {
+    atualizaCartaGrande.ultima = chave;
+    mostraCartaGrande(achada, etiqueta);
   }
 }
 
