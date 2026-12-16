@@ -578,9 +578,35 @@ input:focus { border-color: var(--gold); }
   .lobby-player, .lobby-empty { font-size: 13px; padding: 5px 10px 5px 5px; }
   .chip-btn { padding: 9px 11px; font-size: 12px; }
   .lobby-panel .btn { white-space: normal; max-width: 100%; }
+  /* Botões pequenos (silenciar, tirar da mesa) com tamanho para o dedo */
+  .mini-btn { min-width: 30px; min-height: 30px; font-size: 13px; padding: 6px 8px; }
   .room-chip b { letter-spacing: 2px; font-size: 14px; }
 }
 
 /* Contador de mensagens repetidas no aviso */
 .toast .tn { margin-left: auto; font-weight: 800; color: var(--muted); font-size: 12px; align-self: center; }
 .toast .tt { flex: 1; min-width: 0; }
+
+/* Botão do anfitrião para tirar alguém da mesa */
+.mini-btn.kick { color: #ff8a8d; }
+.mini-btn.kick:hover { background: rgba(229,72,77,.25); }
+.spec-hint { display: block; width: 100%; color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+/* ---------- Tabela ronda a ronda e prémios ---------- */
+.round-table-wrap { margin-top: 18px; overflow-x: auto; }
+.results-table.rounds th, .results-table.rounds td { padding: 6px 8px; font-size: 13px; white-space: nowrap; }
+.results-table.rounds td.best { color: var(--green); font-weight: 800; }
+.results-table.rounds .total-row td { border-top: 2px solid var(--panel-b); font-weight: 800; border-bottom: none; }
+.awards { margin-top: 18px; display: flex; flex-direction: column; gap: 8px; }
+.award { display: flex; gap: 12px; align-items: center; background: var(--panel); border: 1px solid var(--panel-b); border-radius: 10px; padding: 9px 12px; }
+.award .aw-ico { font-size: 22px; width: 28px; text-align: center; flex: none; }
+.award b { font-size: 14px; }
+.award small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 1px; }
+
+/* ---------- Carta a voar de um lugar para o outro ---------- */
+.fly {
+  position: fixed; z-index: 45; pointer-events: none; will-change: transform;
+  filter: drop-shadow(0 8px 16px rgba(0,0,0,.55));
+}
+.fly .card { width: 100% !important; height: 100% !important; }
+.lobby-player .lv { color: var(--muted); font-size: 11px; font-weight: 600; }

@@ -704,6 +704,36 @@ const Voice = (() => {
     nr.appendChild(el('span', '', '<b>Notificação quando é a minha vez</b><small>Aparece mesmo que estejas noutra janela. (O título do separador também pisca e toca um som.)</small>'));
     box.appendChild(nr);
 
+    // Vibração (telemóveis)
+    if (navigator.vibrate) {
+      const vr = el('label', 'set-check');
+      const vb = el('input');
+      vb.type = 'checkbox';
+      vb.checked = Prefs.get('vibrar') !== false;
+      vb.onchange = () => { Prefs.set('vibrar', vb.checked); if (vb.checked) navigator.vibrate(60); };
+      vr.appendChild(vb);
+      vr.appendChild(el('span', '', '<b>Vibrar quando é a minha vez</b><small>Só funciona em telemóveis Android.</small>'));
+      box.appendChild(vr);
+    }
+
+    // Instalar no ecrã inicial
+    const inst = el('div', 'set-hint');
+    const jaInstalado = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
+    if (jaInstalado) inst.textContent = '✅ Estás a jogar com o Gringo instalado no aparelho.';
+    else if (typeof pedidoInstalar !== 'undefined' && pedidoInstalar) {
+      const bi = el('button', 'btn primary', '📲 Instalar no ecrã inicial');
+      bi.type = 'button';
+      bi.onclick = async () => { pedidoInstalar.prompt(); await pedidoInstalar.userChoice; closeModal(); };
+      box.appendChild(el('div', 'set-title', 'Instalar'));
+      box.appendChild(bi);
+      inst.textContent = 'Fica com ícone próprio e abre sem a barra do browser.';
+    } else {
+      box.appendChild(el('div', 'set-title', 'Instalar'));
+      inst.innerHTML = 'Para pôr o Gringo no ecrã inicial: no <b>Android</b>, menu ⋮ do Chrome → <b>Adicionar ao ecrã principal</b>. ' +
+        'No <b>iPhone</b>, botão de partilha do Safari → <b>Adicionar ao ecrã principal</b>.';
+    }
+    box.appendChild(inst);
+
     openModal(box, 'settings');
   }
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {

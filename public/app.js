@@ -33,7 +33,7 @@ const LS = {
 };
 const Prefs = (() => {
   const defaults = {
-    micId: '', camId: '', spkId: '', ptt: false, pttKey: 'KeyV', notify: false,
+    micId: '', camId: '', spkId: '', ptt: false, pttKey: 'KeyV', notify: false, vibrar: true,
     // no telemóvel as câmaras ficam por cima do lugar de cada jogador (a barra lateral fica lá em baixo)
     camMode: window.matchMedia && matchMedia('(max-width: 1000px)').matches ? 'table' : 'dock',
   };
@@ -51,6 +51,7 @@ const LOG_ICON = {
   snap: '⚡', steal: '🎯', fail: '❌', gringo: '📣', auto: '🏁', power: '✨', peek: '👁', jswap: '🔀', kswap: '👑',
   end: '🏆', info: 'ℹ️', match: '👑',
 };
+const NIVEL_TXT = { facil: 'fácil', normal: 'normal', dificil: 'difícil' };
 const POWER_NAME = { Q: 'Dama', J: 'Valete', K: 'Rei' };
 
 /* ---------------- Som (Web Audio, sem ficheiros) ---------------- */
@@ -273,13 +274,52 @@ function measureNet() {
 setInterval(measureNet, 4000);
 
 function roomLink() { return location.origin + '/?sala=' + (joined ? joined.code : ''); }
+// No telemóvel abre a partilha do sistema (WhatsApp, mensagens...); no PC copia o link
 function copyLink() {
   const url = roomLink();
+  const texto = `Anda jogar Gringo comigo! Sala ${joined ? joined.code : ''}`;
+  if (navigator.share && window.matchMedia('(hover: none)').matches) {
+    navigator.share({ title: 'Gringo Online', text: texto, url })
+      .catch(() => copiarMesmo(url));
+    return;
+  }
+  copiarMesmo(url);
+}
+function copiarMesmo(url) {
+  if (!navigator.clipboard) return toast(url, 'info', '🔗');
   navigator.clipboard.writeText(url).then(
     () => toast('Link copiado! Envia-o aos teus amigos.', 'success', '🔗'),
     () => toast(url, 'info', '🔗'));
 }
 $('copyBtn').onclick = copyLink;
+
+/* ---------------- Instalar no telemóvel ---------------- */
+// O service worker não guarda o jogo em cache (só os ícones), por isso as
+// atualizações aparecem sempre; serve para o jogo poder ir para o ecrã inicial.
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+let pedidoInstalar = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  pedidoInstalar = e;
+  const b = $('installBtn');
+  if (b) b.classList.remove('hidden');
+});
+window.addEventListener('appinstalled', () => {
+  pedidoInstalar = null;
+  const b = $('installBtn');
+  if (b) b.classList.add('hidden');
+});
+if ($('installBtn')) {
+  $('installBtn').onclick = async () => {
+    if (!pedidoInstalar) return;
+    pedidoInstalar.prompt();
+    await pedidoInstalar.userChoice;
+    pedidoInstalar = null;
+    $('installBtn').classList.add('hidden');
+  };
+}
 
 /* ---------------- Ligação ---------------- */
 let autoTried = false;
@@ -391,6 +431,7 @@ function onStateChange() {
   if (myTurn() && !wasMyTurn) {
     Sound.play('turn');
     toast('É a tua vez de jogar!', 'gold', '🟢');
+    vibrar([60, 70, 60]);
     if (document.hidden) notifyTurn();
   }
   updateTitle();
@@ -433,6 +474,119 @@ function onStateChange() {
 }
 
 /* Animações e avisos para cada evento do servidor */
+/* ---------------- Cartas a voarem ---------------- */
+// Faz uma cópia da carta voar de um sítio para o outro. Serve para se perceber
+// quem deu o quê a quem: trocas do Valete e do Rei, coberturas e penalizações.
+function flyCard(de, para, conteudo, opcoes = {}) {
+  if (!de || !para || typeof de.getBoundingClientRect !== 'function') return;
+  const r1 = de.getBoundingClientRect();
+  const r2 = para.getBoundingClientRect();
+  if (!r1.width || !r2.width) return;
+  const ms = opcoes.ms || 520;
+  const v = el('div', 'fly' + (opcoes.cls ? ' ' + opcoes.cls : ''));
+  v.style.width = r2.width + 'px';
+  v.style.height = r2.height + 'px';
+  v.style.left = r1.left + r1.width / 2 - r2.width / 2 + 'px';
+  v.style.top = r1.top + r1.height / 2 - r2.height / 2 + 'px';
+  v.innerHTML = conteudo || '';
+  document.body.appendChild(v);
+  const dx = r2.left + r2.width / 2 - (r1.left + r1.width / 2);
+  const dy = r2.top + r2.height / 2 - (r1.top + r1.height / 2);
+  const subida = Math.min(60, Math.max(18, Math.abs(dx) * 0.12)); // arco, para não ser uma linha reta
+  const giro = opcoes.giro === undefined ? (dx > 0 ? 12 : -12) : opcoes.giro;
+  try {
+    v.animate([
+      { transform: 'translate(0,0) rotate(0deg) scale(1)', opacity: 1 },
+      { transform: `translate(${dx / 2}px, ${dy / 2 - subida}px) rotate(${giro}deg) scale(1.1)`, opacity: 1, offset: 0.55 },
+      { transform: `translate(${dx}px, ${dy}px) rotate(0deg) scale(1)`, opacity: 0.9 },
+    ], { duration: ms, easing: 'cubic-bezier(.3,.7,.3,1)' }).onfinish = () => v.remove();
+    setTimeout(() => v.remove(), ms + 400);
+  } catch (e) {
+    v.remove();
+  }
+}
+
+// Onde está cada coisa no ecrã
+const elSlot = (p, sl) => document.querySelector(`.card[data-p="${p}"][data-s="${sl}"]`);
+const elSeat = (p) => (p === S.me ? $('mySeat') : document.querySelector(`.seat[data-p="${p}"]`));
+const elMesa = () => document.querySelector('#discard .card');
+const elBaralho = () => document.querySelector('#deck .card') || $('deck');
+// Carta de costas, para o que ninguém viu
+const costas = () => '<div class="card back" style="width:100%;height:100%"></div>';
+// Carta virada, igual à que está na mesa
+function faceMesa() {
+  const c = S.discardTop;
+  if (!c) return costas();
+  const d = cardEl(c);
+  d.style.width = '100%';
+  d.style.height = '100%';
+  return d.outerHTML;
+}
+
+// Decide que voos mostrar para cada tipo de jogada
+function voosDaJogada(fx) {
+  const cells = fx.cells || [];
+  const mesa = elMesa();
+  switch (fx.kind) {
+    case 'swap': {
+      // a carta trocada foi para a mesa; a que ele tirou ficou no lugar dela
+      const slot = cells[0] && elSlot(cells[0].p, cells[0].s);
+      if (slot && mesa) flyCard(slot, mesa, faceMesa());
+      if (slot) flyCard(elBaralho(), slot, costas(), { ms: 420 });
+      break;
+    }
+    case 'discard':
+    case 'power': {
+      const origem = elSeat(fx.actor) || elBaralho();
+      if (mesa) flyCard(origem, mesa, faceMesa());
+      break;
+    }
+    case 'snap': {
+      const origem = elSeat(fx.actor);
+      if (origem && mesa) flyCard(origem, mesa, faceMesa(), { ms: 420 });
+      break;
+    }
+    case 'double': {
+      const slot = cells[0] && elSlot(cells[0].p, cells[0].s);
+      if (mesa) flyCard(slot || elSeat(fx.actor) || elBaralho(), mesa, faceMesa(), { ms: 420 });
+      break;
+    }
+    case 'steal': {
+      // a carta do outro vai para a mesa e a minha vai para o lugar dela
+      const alvo = cells[0] && elSlot(cells[0].p, cells[0].s);
+      if (alvo && mesa) flyCard(alvo, mesa, faceMesa(), { ms: 460 });
+      const meu = elSeat(fx.actor);
+      if (meu && alvo) setTimeout(() => flyCard(meu, alvo, costas(), { ms: 460 }), 180);
+      break;
+    }
+    case 'jswap':
+    case 'kswap': {
+      // duas cartas a trocar de lugar
+      const a = cells[0] && elSlot(cells[0].p, cells[0].s);
+      const b = cells[1] && elSlot(cells[1].p, cells[1].s);
+      if (a && b) {
+        flyCard(a, b, costas(), { ms: 600, giro: 14 });
+        flyCard(b, a, costas(), { ms: 600, giro: -14 });
+      }
+      break;
+    }
+    case 'fail': {
+      // a carta de castigo vem do baralho para a mão
+      const castigo = cells[cells.length - 1];
+      const slot = castigo && elSlot(castigo.p, castigo.s);
+      if (slot) flyCard(elBaralho(), slot, costas(), { ms: 480 });
+      break;
+    }
+    case 'draw': {
+      const alvo = document.querySelector('#drawn .card');
+      if (alvo) flyCard(elBaralho(), alvo, costas(), { ms: 380 });
+      break;
+    }
+    default:
+      break;
+  }
+}
+
 function applyFx() {
   const fx = S.fx;
   if (!fx || fx.id === lastFxId) return;
@@ -449,6 +603,11 @@ function applyFx() {
   if (fx.actor !== null && fx.actor !== S.me) {
     const seat = document.querySelector(`.seat[data-p="${fx.actor}"]`);
     if (seat) anim('fx-seat', [seat]);
+  }
+
+  // cartas a voarem (só se o ecrã estiver visível, para não animar em separadores escondidos)
+  if (!document.hidden) {
+    try { voosDaJogada(fx); } catch (e) { /* uma animação nunca pode partir o jogo */ }
   }
 
   switch (fx.kind) {
@@ -588,7 +747,8 @@ function renderLobby() {
   s.players.forEach((pl, i) => {
     const chip = el('div', 'lobby-player');
     chip.appendChild(avatar(i, pl.name));
-    chip.appendChild(el('span', '', esc(pl.name) + (i === s.me ? ' (tu)' : '') + (pl.isHost ? ' 👑' : '')));
+    chip.appendChild(el('span', '', esc(pl.name) + (i === s.me ? ' (tu)' : '') + (pl.isHost ? ' 👑' : '') +
+      (pl.bot && pl.level ? ` <small class="lv">${NIVEL_TXT[pl.level]}</small>` : '')));
     if (pl.bot && s.isHost) {
       const x = el('button', 'chip-x', '✕');
       x.type = 'button';
@@ -606,7 +766,7 @@ function renderLobby() {
     row.appendChild(el('small', '', 'Para completar a mesa ou treinares sozinho.'));
     p.appendChild(row);
   }
-  if (s.spectators.length) p.appendChild(el('p', 'spec-line', `👁 A ver: ${s.spectators.map(esc).join(', ')}`));
+  if (s.spectators.length) p.appendChild(el('p', 'spec-line', '👁 A ver: ' + listaEspetadores(s)));
   p.appendChild(optionsBox());
   if (s.spectator) {
     p.appendChild(btn('Sentar-me à mesa', () => act('sit'), 'primary lg', s.players.length >= 6));
@@ -674,6 +834,24 @@ function optionsBox() {
   tr.appendChild(tbox);
   box.appendChild(tr);
 
+  // Nível dos bots (só aparece quando há bots na mesa, ou na sala de espera)
+  if (s.players.some((p) => p.bot) || s.phase === 'lobby') {
+    const br = el('div', 'opt' + (s.isHost ? '' : ' ro'));
+    const bbox = el('div');
+    bbox.appendChild(el('div', '', '<b>Nível dos bots</b><small>Muda a memória que têm, os reflexos a cobrir e a coragem para dizer gringo.</small>'));
+    const brow = el('div', 'rounds-row');
+    [['facil', '🙂 Fácil'], ['normal', '😐 Normal'], ['dificil', '😈 Difícil']].forEach(([v, label]) => {
+      const b = el('button', 'pill' + ((s.options.botLevel || 'normal') === v ? ' on' : ''), label);
+      b.type = 'button';
+      b.disabled = !s.isHost;
+      b.onclick = () => act('setOption', { key: 'botLevel', value: v });
+      brow.appendChild(b);
+    });
+    bbox.appendChild(brow);
+    br.appendChild(bbox);
+    box.appendChild(br);
+  }
+
   const opts = [
     ['multiCover', 'Pode-se cobrir a mesma carta várias vezes', 'Desligado: só o primeiro a cobrir conta; quem cobre depois volta a ficar com a carta e apanha mais uma.'],
     ['autoImmediate', 'Quem fica sem cartas acaba logo a ronda', 'Desligado: os outros ainda jogam mais uma vez, como no Gringo.'],
@@ -690,6 +868,35 @@ function optionsBox() {
     box.appendChild(row);
   });
   return box;
+}
+
+// Nomes de quem está a ver, com uma marca em quem quer entrar na ronda seguinte
+function listaEspetadores(s) {
+  return s.spectators.map((x) => esc(x.name) + (x.wants ? ' <b>(quer jogar)</b>' : '')).join(', ');
+}
+
+// Botão do anfitrião para tirar alguém da mesa (pede confirmação)
+function kickBtn(i) {
+  const s = S;
+  const p = s.players[i];
+  if (!s.isHost || i === s.me || !p) return null;
+  const b = el('button', 'mini-btn kick', '✕');
+  b.type = 'button';
+  b.title = `Tirar ${p.name} da mesa`;
+  b.onclick = (e) => {
+    e.stopPropagation();
+    const box = el('div');
+    box.appendChild(el('h2', '', 'Tirar da mesa?'));
+    box.appendChild(el('p', 'confirm-text',
+      `${esc(p.name)} sai da mesa e as cartas dele voltam ao baralho. ` +
+      (p.bot ? 'É um bot, podes juntar outro quando quiseres.' : 'Pode voltar a entrar como espetador, ou sentar-se se houver lugar.')));
+    const acoes = el('div', 'modal-actions');
+    acoes.appendChild(btn('Cancelar', closeModal));
+    acoes.appendChild(btn('Sim, tirar', () => { closeModal(); act('kick', { index: i }); }, 'danger'));
+    box.appendChild(acoes);
+    openModal(box, 'kick');
+  };
+  return b;
 }
 
 function renderOpponents() {
@@ -719,10 +926,12 @@ function renderOpponents() {
     if (dot) nm.appendChild(dot);
     const mb = muteBtn(i);
     if (mb) nm.appendChild(mb);
+    const kb = kickBtn(i);
+    if (kb) nm.appendChild(kb);
     head.appendChild(info);
     head.appendChild(el('div', 'spacer'));
     const badges = el('div', 'badges');
-    if (p.bot) badges.appendChild(el('span', 'badge', 'bot'));
+    if (p.bot) badges.appendChild(el('span', 'badge', 'bot' + (p.level ? ' · ' + NIVEL_TXT[p.level] : '')));
     if (!p.connected && p.graceMs > 0) badges.appendChild(el('span', 'badge red', `a religar <span class="cd" data-until="${s._at + p.graceMs}"></span>`));
     if (isTurn) badges.appendChild(el('span', 'badge green', 'a jogar <span class="thinking"><i></i><i></i><i></i></span>'));
     if (pend && pend.player === i) badges.appendChild(el('span', 'badge purple', 'poder ' + POWER_NAME[pend.type]));
@@ -1049,7 +1258,7 @@ function renderScores() {
     row.appendChild(el('span', 'pts', p.total));
     $('scoreList').appendChild(row);
   });
-  if (s.spectators.length) $('scoreList').appendChild(el('div', 'spec-line', `👁 A ver: ${s.spectators.map(esc).join(', ')}`));
+  if (s.spectators.length) $('scoreList').appendChild(el('div', 'spec-line', '👁 A ver: ' + listaEspetadores(s)));
 }
 
 // Mensagem só com emojis aparece em tamanho grande
@@ -1150,12 +1359,66 @@ function showResults() {
     t.appendChild(tr);
   });
   box.appendChild(t);
+  const porRonda = tabelaPorRonda(s);
+  if (porRonda) box.appendChild(porRonda);
   const actions = el('div', 'modal-actions');
   actions.appendChild(btn('Ver a mesa', closeModal));
   if (s.isHost) actions.appendChild(btn('Próxima ronda ▶', () => { closeModal(); act('newRound'); }, 'primary'));
   else actions.appendChild(el('span', 'muted', 'À espera do anfitrião…'));
   box.appendChild(actions);
   openModal(box, 'results');
+}
+
+// Tabela com os pontos que cada um fez em cada ronda
+function tabelaPorRonda(s) {
+  const h = s.history || [];
+  if (h.length < 2) return null;
+  const nomes = s.players.map((p) => p.name);
+  const caixa = el('div', 'round-table-wrap');
+  caixa.appendChild(el('div', 'panel-title', 'Ronda a ronda'));
+  const t = el('table', 'results-table rounds');
+  // Nomes curtos para caberem nas colunas, mas sem ficarem todos iguais (Bot Rita / Bot Zé)
+  const curto = (n) => {
+    const partes = n.split(' ');
+    const base = partes.length > 1 && /^bot$/i.test(partes[0]) ? partes.slice(1).join(' ') : partes[0];
+    return base.length > 9 ? base.slice(0, 8) + '…' : base;
+  };
+  let cab = '<tr><th>Ronda</th>';
+  nomes.forEach((n) => { cab += `<th style="text-align:right" title="${esc(n)}">${esc(curto(n))}</th>`; });
+  t.innerHTML = cab + '</tr>';
+  h.forEach((r) => {
+    const tr = el('tr');
+    tr.appendChild(el('td', '', r.round + 'ª'));
+    nomes.forEach((n) => {
+      const j = r.names.indexOf(n);
+      const v = j >= 0 ? r.scores[j] : null;
+      const td = el('td', 'num' + (j >= 0 && r.winners.includes(j) ? ' best' : ''), v === null ? '–' : v);
+      tr.appendChild(td);
+    });
+    t.appendChild(tr);
+  });
+  // linha dos totais
+  const tot = el('tr', 'total-row');
+  tot.appendChild(el('td', '', 'Total'));
+  s.players.forEach((p) => tot.appendChild(el('td', 'num', p.total)));
+  t.appendChild(tot);
+  caixa.appendChild(t);
+  return caixa;
+}
+
+// Prémios divertidos do fim do jogo
+function caixaPremios(s) {
+  const a = s.awards || [];
+  if (!a.length) return null;
+  const caixa = el('div', 'awards');
+  caixa.appendChild(el('div', 'panel-title', 'Prémios'));
+  a.forEach((p) => {
+    const linha = el('div', 'award');
+    linha.appendChild(el('div', 'aw-ico', p.icone));
+    linha.appendChild(el('div', '', `<b>${esc(p.titulo)}</b><small>${esc(p.quem.join(' e '))} — ${esc(p.texto)}</small>`));
+    caixa.appendChild(linha);
+  });
+  return caixa;
 }
 
 function showMatchEnd() {
@@ -1198,6 +1461,10 @@ function showMatchEnd() {
     t.appendChild(tr);
   });
   box.appendChild(t);
+  const porRonda = tabelaPorRonda(s);
+  if (porRonda) box.appendChild(porRonda);
+  const premios = caixaPremios(s);
+  if (premios) box.appendChild(premios);
 
   const actions = el('div', 'modal-actions');
   actions.appendChild(btn('Fechar', closeModal));
@@ -1251,7 +1518,14 @@ function renderSpecBanner() {
   if (!S.spectator) { b.classList.add('hidden'); return; }
   b.classList.remove('hidden');
   b.innerHTML = '👁 Estás a ver como espetador. Podes escrever no chat.';
-  if (S.phase === 'lobby' && S.players.length < 6) b.appendChild(btn('Sentar-me', () => act('sit'), 'primary'));
+  if (S.phase === 'lobby' && S.players.length < 6) {
+    b.appendChild(btn('Sentar-me', () => act('sit'), 'primary'));
+  } else if (S.phase !== 'lobby') {
+    // A meio do jogo só se entra no início da ronda seguinte
+    b.appendChild(btn(S.iWant ? '✓ Entras na ronda seguinte (clica para desistir)' : '🪑 Quero entrar na ronda seguinte',
+      () => act('wantPlay'), S.iWant ? 'secondary' : 'primary'));
+    if (S.iWant) b.appendChild(el('small', 'spec-hint', 'Entras com a média de pontos dos outros, para ninguém ficar com vantagem.'));
+  }
 }
 
 function rematchButtons(box, inModal) {
@@ -1314,6 +1588,18 @@ function updateTitle() {
 }
 document.addEventListener('visibilitychange', () => { if (S) updateTitle(); });
 window.addEventListener('focus', () => { if (S) updateTitle(); });
+// Vibração curta no telemóvel (se o aparelho souber e o jogador quiser).
+// Os browsers só deixam vibrar depois de a pessoa tocar no ecrã, por isso espera-se por isso.
+let jaTocou = false;
+['pointerdown', 'keydown', 'touchstart'].forEach((ev) =>
+  window.addEventListener(ev, () => { jaTocou = true; }, { once: true, passive: true }));
+function vibrar(padrao) {
+  try {
+    if (!jaTocou || !Prefs.get('vibrar') || !navigator.vibrate) return;
+    navigator.vibrate(padrao);
+  } catch (e) { /* sem vibração */ }
+}
+
 function notifyTurn() {
   if (!Prefs.get('notify') || !('Notification' in window) || Notification.permission !== 'granted') return;
   try {
