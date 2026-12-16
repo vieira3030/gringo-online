@@ -9,6 +9,24 @@ const { cardValue, cardKey } = require('./cards');
 
 const NAMES = ['Bot Rita', 'Bot Zé', 'Bot Lia', 'Bot Tó', 'Bot Mia', 'Bot Rui'];
 const UNKNOWN = 6; // valor médio de uma carta que não conhece (média do baralho ≈ 6)
+
+/* Níveis de dificuldade.
+   esquece: probabilidade de não guardar uma carta que viu (memória fraca)
+   trocaSe: diferença mínima de pontos para valer a pena trocar a carta tirada
+   gringoMax: pontuação estimada a partir da qual já não arrisca dizer gringo
+   gringoProb: probabilidade de dizer gringo quando pode
+   cobreProb: probabilidade de reparar que tem a carta igual à da mesa
+   reflexos: [mínimo, máximo] de milissegundos até cobrir
+   valeteMin: valor mínimo da carta para a trocar com o Valete */
+const NIVEIS = {
+  // O fácil diz gringo à toa (gringoMax alto), troca pouco e esquece-se das cartas.
+  facil:   { esquece: 0.35, trocaSe: -4, gringoMax: 14, gringoProb: 0.35, cobreProb: 0.55, reflexos: [1800, 3800], valeteMin: 9, cuidado: false },
+  normal:  { esquece: 0.10, trocaSe: -2, gringoMax: 7,  gringoProb: 0.5,  cobreProb: 0.85, reflexos: [900, 2600],  valeteMin: 7, cuidado: false },
+  // O difícil só diz gringo quando tem mesmo pouco e sabe o que tem.
+  dificil: { esquece: 0,    trocaSe: -1, gringoMax: 5,  gringoProb: 0.85, cobreProb: 1,    reflexos: [450, 1200],  valeteMin: 5, cuidado: true },
+};
+// O nível pode ser de cada bot (p.level) ou da sala (options.botLevel)
+const nivelDe = (room, p) => NIVEIS[(p && p.level) || (room && room.options && room.options.botLevel) || 'normal'] || NIVEIS.normal;
 const rnd = (n) => Math.floor(Math.random() * n);
 const pick = (a) => a[rnd(a.length)];
 
@@ -17,7 +35,13 @@ function known(p, s) {
   return c && p.mem && p.mem[s] === cardKey(c) ? c : null;
 }
 const estimate = (p, s) => { const c = known(p, s); return c ? cardValue(c) : UNKNOWN; };
-const remember = (p, s) => { p.mem = p.mem || {}; if (p.hand[s]) p.mem[s] = cardKey(p.hand[s]); };
+// Guardar na memória pode falhar nos níveis mais fracos (o bot "esquece-se")
+const remember = (p, s, cfg) => {
+  p.mem = p.mem || {};
+  if (!p.hand[s]) return;
+  if (cfg && Math.random() < cfg.esquece) { delete p.mem[s]; return; }
+  p.mem[s] = cardKey(p.hand[s]);
+};
 const slots = (p) => p.hand.map((c, s) => (c ? s : -1)).filter((s) => s >= 0);
 
 // Pior carta (a que mais convém trocar): maior valor estimado
@@ -43,22 +67,30 @@ function targets(room, idx) {
 function shouldGringo(room, idx, p) {
   if (room.gringoBy !== null) return false;
   if (room.turnSeq < room.players.length * 2 + 1) return false; // deixa passar umas voltas
+  const cfg = nivelDe(room, p);
   const sl = slots(p);
   if (!sl.length) return false;
   const total = sl.reduce((t, s) => t + estimate(p, s), 0);
-  const knownCount = sl.filter((s) => known(p, s)).length;
-  if (total <= 3) return Math.random() < 0.6;
-  if (total <= 7 && knownCount >= sl.length - 1) return Math.random() < 0.4;
-  return false;
+  const conhecidas = sl.filter((s) => known(p, s)).length;
+  if (total > cfg.gringoMax) return false;
+  if (cfg.cuidado) {
+    // só arrisca se souber o que tem e se ninguém estiver com menos cartas do que ele
+    if (conhecidas < sl.length) return false;
+    const alguemMelhor = room.players.some((q, i) => i !== idx && q.hand.filter(Boolean).length < sl.length);
+    if (alguemMelhor && total > 3) return false;
+  }
+  const seguro = conhecidas >= sl.length - 1;
+  return Math.random() < (seguro ? cfg.gringoProb : cfg.gringoProb / 2);
 }
 
 function decidePower(room, idx, p, pend) {
+  const cfg = nivelDe(room, p);
   if (pend.type === 'Q') {
     if (pend.stage === 'pick') {
       const unk = slots(p).filter((s) => !known(p, s));
       if (!unk.length) return { type: 'powerDone' };
       const s = pick(unk);
-      remember(p, s); // vai ver a carta
+      remember(p, s, cfg); // vai ver a carta
       return { type: 'qPeek', slot: s };
     }
     return { type: 'powerDone' };
@@ -66,8 +98,15 @@ function decidePower(room, idx, p, pend) {
   if (pend.type === 'J') {
     const w = worstSlot(p);
     const t = targets(room, idx);
-    if (w.slot < 0 || !t.length || w.value < 7) return { type: 'powerDone' };
-    const o = pick(t);
+    if (w.slot < 0 || !t.length || w.value < cfg.valeteMin) return { type: 'powerDone' };
+    // o nível difícil dá a carta má a quem tem menos cartas (está mais perto de ganhar)
+    let o = pick(t);
+    if (cfg.cuidado) {
+      const porJogador = {};
+      t.forEach((x) => { porJogador[x.tp] = (porJogador[x.tp] || 0) + 1; });
+      const melhor = t.filter((x) => porJogador[x.tp] === Math.min(...Object.values(porJogador)));
+      o = pick(melhor.length ? melhor : t);
+    }
     return { type: 'jSwap', slot: w.slot, tp: o.tp, ts: o.ts };
   }
   if (pend.type === 'K') {
@@ -81,7 +120,8 @@ function decidePower(room, idx, p, pend) {
     const tg = pend.target;
     const card = tg && room.players[tg.p] && room.players[tg.p].hand[tg.s];
     const w = worstSlot(p);
-    if (card && w.slot >= 0 && cardValue(card) < w.value - 1) {
+    const margem = cfg.cuidado ? 0 : 1;
+    if (card && w.slot >= 0 && cardValue(card) < w.value - margem) {
       p.mem = p.mem || {};
       p.mem[w.slot] = cardKey(card); // depois da troca fica com esta carta
       return { type: 'kSwap', slot: w.slot };
@@ -92,6 +132,7 @@ function decidePower(room, idx, p, pend) {
 }
 
 function decideDrawn(room, idx, p) {
+  const cfg = nivelDe(room, p);
   const c = room.drawn;
   const v = cardValue(c);
   const w = worstSlot(p);
@@ -105,7 +146,7 @@ function decideDrawn(room, idx, p) {
   }
   if (pairSlot >= 0 && pairDelta < 0 && pairDelta <= swapDelta) return { type: 'double', slot: pairSlot };
 
-  if (w.slot >= 0 && swapDelta <= -2) {
+  if (w.slot >= 0 && swapDelta <= cfg.trocaSe) {
     p.mem = p.mem || {};
     p.mem[w.slot] = cardKey(c); // passa a conhecer esta carta nesse lugar
     return { type: 'swap', slot: w.slot };
@@ -120,10 +161,11 @@ function decide(room, idx) {
   if (room.phase === 'peek') {
     if (p.ready) return null;
     if (p.peekIdx.length !== 2) {
+      const cfg = nivelDe(room, p);
       const sel = [];
       while (sel.length < 2) { const s = rnd(4); if (!sel.includes(s)) sel.push(s); }
       p.mem = {};
-      sel.forEach((s) => remember(p, s));
+      sel.forEach((s) => remember(p, s, cfg));
       return { type: 'peek', slots: sel };
     }
     return { type: 'ready' };
@@ -149,4 +191,7 @@ function snapSlot(room, idx) {
   return -1;
 }
 
-module.exports = { NAMES, decide, snapSlot };
+// Parâmetros do nível escolhido (o servidor usa para os tempos de reação)
+const config = (room, p) => nivelDe(room, p);
+
+module.exports = { NAMES, decide, snapSlot, config, NIVEIS };

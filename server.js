@@ -57,6 +57,7 @@ function makePlayer(token, socketId, name, extra) {
   return Object.assign({
     token, socketId, name, connected: true, hand: [], peekIdx: [], ready: false, total: 0, roundWins: 0,
     graceUntil: 0, graceTimer: null, joinedAt: Date.now(), rtt: 0, rttAt: 0, qSeen: null,
+    stats: { covers: 0, fails: 0, pairs: 0, powers: 0, gringos: 0, best: null, fastest: null },
   }, extra || {});
 }
 
@@ -65,12 +66,12 @@ function newRoom(code) {
     code, players: [], spectators: [], hostToken: null, phase: 'lobby', deck: [], discard: [], log: [],
     round: 0, dealer: -1, turn: 0, drawn: null, pending: null, snapOpen: false, gringoBy: null,
     autogringo: false, finalTurnsLeft: 0, results: null, fxId: 0, fx: null, covers: 0,
-    chat: [], chatId: 0, matchOver: false, champions: null,
+    chat: [], chatId: 0, matchOver: false, champions: null, history: [], awards: [],
     // rounds: 0 = sem limite, senão 1..20
     // multiCover: pode-se cobrir a mesma carta mais do que uma vez
     // autoImmediate: quem fica sem cartas acaba logo a ronda (senão os outros jogam mais uma vez)
     // turnTimer: segundos por jogada (0 = sem limite)
-    options: { multiCover: false, autoImmediate: false, rounds: 5, turnTimer: 0 },
+    options: { multiCover: false, autoImmediate: false, rounds: 5, turnTimer: 0, botLevel: 'normal' },
     rematch: [], recorded: false,
     turnSeq: 0, armedSeq: -1, deadline: null, turnTimer: null, botKey: null, botTimer: null, botSnapKey: null,
     cleanupTimer: null,
@@ -78,6 +79,11 @@ function newRoom(code) {
 }
 
 const cardsLeft = (p) => p.hand.filter(Boolean).length;
+// Soma 1 a uma estatística do jogador (as contas vão desde o início do jogo)
+function conta(p, chave, valor = 1) {
+  if (!p.stats) p.stats = { covers: 0, fails: 0, pairs: 0, powers: 0, gringos: 0, best: null, fastest: null };
+  p.stats[chave] = (p.stats[chave] || 0) + valor;
+}
 const connectedCount = (room) => room.players.filter((p) => p.connected).length;
 const humanCount = (room) => room.players.filter((p) => p.connected && !p.bot).length;
 const pname = (room, i) => room.players[i].name;
@@ -106,6 +112,7 @@ function drawFromDeck(room) {
 }
 
 function startRound(room) {
+  seatWaitingSpectators(room);
   // Mantém quem ainda está dentro do tempo de graça: uma falha de rede de 2 segundos
   // no fim de uma ronda não pode deixar a pessoa de fora do jogo (e sem os seus pontos).
   room.players = room.players.filter((p) => present(p));
@@ -192,6 +199,7 @@ function declareGringo(room, idx, auto) {
     event(room, 'auto', `${pname(room, idx)} ficou sem cartas: AUTOGRINGO! Contam-se os pontos.`, [], idx);
     return endRound(room);
   }
+  if (!auto) conta(room.players[idx], 'gringos');
   event(room, auto ? 'auto' : 'gringo', auto
     ? `${pname(room, idx)} ficou sem cartas: AUTOGRINGO! Os outros jogam mais uma vez.`
     : `${pname(room, idx)} disse GRINGO! As cartas dele ficam bloqueadas. Os outros jogam mais uma vez.`, [], idx);
@@ -207,6 +215,7 @@ function passTurnIfGringo(room, idx) {
     room.drawn = null;
     room.snapOpen = true;
     room.covers = 0;
+    room.snapAt = Date.now();
   }
   room.pending = null;
   advance(room);
@@ -224,6 +233,10 @@ function endRound(room) {
   room.players.forEach((p, i) => { p.total += scores[i]; });
   winners.forEach((i) => { room.players[i].roundWins = (room.players[i].roundWins || 0) + 1; });
   room.results = { scores, winners };
+  room.history.push({ round: room.round, names: room.players.map((p) => p.name), scores: scores.slice(), winners: winners.slice() });
+  room.players.forEach((p, i) => {
+    if (p.stats && (p.stats.best === null || scores[i] < p.stats.best)) p.stats.best = scores[i];
+  });
   event(room, 'end', `Fim da ronda! Ganhou ${winners.map((i) => pname(room, i)).join(' e ')} com ${min} pontos.`);
 
   // Último jogo? (rounds = 0 significa jogar sem limite de rondas)
@@ -233,10 +246,45 @@ function endRound(room) {
     const best = Math.min(...room.players.map((p) => p.total));
     const champs = room.players.map((p, i) => ({ p, i })).filter(({ p }) => p.total === best).map(({ i }) => i);
     room.champions = champs;
+    room.awards = computeAwards(room);
     event(room, 'match', `FIM DO JOGO após ${room.round === 1 ? '1 ronda' : room.round + ' rondas'}! ` +
       `${champs.length > 1 ? 'Campeões' : 'Campeão'}: ${champs.map((i) => pname(room, i)).join(' e ')}, com ${best} pontos.`);
     recordMatch(room);
   }
+}
+
+// Prémios do fim do jogo, a partir do que foi acontecendo
+function computeAwards(room) {
+  const out = [];
+  const vivos = room.players.filter((p) => p.stats);
+  // melhor em cada categoria (só conta se alguém fez mesmo alguma coisa)
+  const melhor = (chave, min, filtro) => {
+    const cands = vivos.filter((p) => filtro(p));
+    if (!cands.length) return null;
+    const v = cands.reduce((m, p) => {
+      const x = p.stats[chave];
+      return m === null ? x : (min ? Math.min(m, x) : Math.max(m, x));
+    }, null);
+    const quem = cands.filter((p) => p.stats[chave] === v);
+    return quem.length === cands.length && cands.length > 1 ? null : { quem: quem.map((p) => p.name), v };
+  };
+  const add = (icone, titulo, r, texto) => { if (r) out.push({ icone, titulo, quem: r.quem, texto: texto(r.v) }); };
+
+  add('⚡', 'Reflexos de gato', melhor('fastest', true, (p) => p.stats.fastest !== null),
+    (v) => `cobriu a mesa em ${(v / 1000).toFixed(1)} s`);
+  add('🎯', 'Rei das coberturas', melhor('covers', false, (p) => p.stats.covers > 0),
+    (v) => `${v} carta${v === 1 ? '' : 's'} coberta${v === 1 ? '' : 's'}`);
+  add('🤦', 'Mão mais rápida do que a cabeça', melhor('fails', false, (p) => p.stats.fails > 1),
+    (v) => `${v} engano${v === 1 ? '' : 's'}`);
+  add('🃏', 'Fazedor de pares', melhor('pairs', false, (p) => p.stats.pairs > 0),
+    (v) => `${v} par${v === 1 ? '' : 'es'}`);
+  add('✨', 'Mestre das figuras', melhor('powers', false, (p) => p.stats.powers > 1),
+    (v) => `usou ${v} poder${v === 1 ? '' : 'es'}`);
+  add('📣', 'Gatilho fácil', melhor('gringos', false, (p) => p.stats.gringos > 1),
+    (v) => `disse gringo ${v} vezes`);
+  add('🧠', 'Melhor ronda', melhor('best', true, (p) => p.stats.best !== null),
+    (v) => `acabou uma ronda com ${v} ponto${v === 1 || v === -1 ? '' : 's'}`);
+  return out.slice(0, 5);
 }
 
 // Guarda a partida no histórico (só conta com 2 ou mais pessoas de verdade)
@@ -257,7 +305,12 @@ function recordMatch(room) {
 
 function resetMatch(room) {
   recordMatch(room);
-  room.players.forEach((pl) => { pl.total = 0; pl.roundWins = 0; pl.hand = []; pl.ready = false; pl.peekIdx = []; pl.mem = {}; });
+  room.players.forEach((pl) => {
+    pl.total = 0; pl.roundWins = 0; pl.hand = []; pl.ready = false; pl.peekIdx = []; pl.mem = {};
+    pl.stats = { covers: 0, fails: 0, pairs: 0, powers: 0, gringos: 0, best: null, fastest: null };
+  });
+  room.history = [];
+  room.awards = [];
   room.phase = 'lobby';
   room.round = 0;
   room.dealer = -1;
@@ -317,6 +370,7 @@ function afterDrawnPlayed(room, idx, card) {
       (card.rank === 'K' && hasTargets(room, idx));
     if (possible) {
       room.pending = { type: card.rank, player: idx, stage: 'pick', target: null, reveal: [] };
+      conta(me, 'powers');
       event(room, 'power', `${pname(room, idx)} jogou ${cardText(card)} e pode ${POWER_TXT[card.rank]}.`, [], idx);
       return;
     }
@@ -434,13 +488,16 @@ function scheduleBots(room) {
       room.botSnapKey = k;
       room.players.forEach((p, i) => {
         if (!p.bot || bot.snapSlot(room, i) < 0) return;
+        const cfg = bot.config(room, p);
+        // nos níveis mais fracos o bot nem sempre repara que tem a carta igual
+        if (Math.random() > cfg.cobreProb) return;
         setTimeout(() => {
           if (rooms.get(room.code) !== room || room.phase !== 'play') return;
           if (`${room.round}:${room.discard.length}:${room.covers}` !== k || coverClosed(room)) return;
           const j = room.players.indexOf(p);
           const s = j < 0 ? -1 : bot.snapSlot(room, j);
           if (s >= 0) handleAction(room, j, { type: 'snap', slot: s }, () => {});
-        }, rand(900, 2600));
+        }, rand(cfg.reflexos[0], cfg.reflexos[1]));
       });
     }
   }
@@ -454,10 +511,10 @@ function snapshot(room) {
     snapOpen: room.snapOpen, gringoBy: room.gringoBy, autogringo: room.autogringo, finalTurnsLeft: room.finalTurnsLeft,
     results: room.results, fxId: room.fxId, fx: room.fx, covers: room.covers, chat: room.chat, chatId: room.chatId,
     matchOver: room.matchOver, champions: room.champions, options: room.options, rematch: room.rematch,
-    recorded: room.recorded, turnSeq: room.turnSeq,
+    recorded: room.recorded, turnSeq: room.turnSeq, history: room.history || [], awards: room.awards || [],
     players: room.players.map((p) => ({
       token: p.token, name: p.name, hand: p.hand, peekIdx: p.peekIdx, ready: p.ready, total: p.total,
-      roundWins: p.roundWins, bot: !!p.bot, mem: p.mem || {},
+      roundWins: p.roundWins, bot: !!p.bot, level: p.level || null, mem: p.mem || {}, stats: p.stats || null,
     })),
   };
   return JSON.parse(JSON.stringify(s));
@@ -466,7 +523,7 @@ function snapshot(room) {
 function restoreRoom(s) {
   if (!s || !s.code || rooms.has(s.code)) return;
   const room = Object.assign(newRoom(s.code), s);
-  room.options = Object.assign({ multiCover: false, autoImmediate: false, rounds: 5, turnTimer: 0 }, s.options);
+  room.options = Object.assign({ multiCover: false, autoImmediate: false, rounds: 5, turnTimer: 0, botLevel: 'normal' }, s.options);
   room.spectators = [];
   room.players = (s.players || []).map((p) => makePlayer(p.token, null, p.name, Object.assign({}, p, {
     connected: !!p.bot, socketId: null,
@@ -480,6 +537,86 @@ function restoreRoom(s) {
   }
   rooms.set(room.code, room);
   scheduleCleanup(room);
+}
+
+// Tira um jogador da mesa e acerta tudo o que aponta para a posição dele.
+// As cartas que tinha voltam ao baralho, para continuarem a ser 52.
+function removePlayerAt(room, idx) {
+  const p = room.players[idx];
+  if (!p) return null;
+  clearTimeout(p.graceTimer);
+  p.graceTimer = null;
+
+  // Devolver as cartas ao baralho
+  const voltam = p.hand.filter(Boolean);
+  if (voltam.length) room.deck = shuffle(room.deck.concat(voltam));
+  p.hand = [];
+
+  const eraGringo = room.gringoBy === idx;
+  const eraVez = room.turn === idx;
+  room.players.splice(idx, 1);
+
+  // Índices maiores do que o removido passam a valer menos um
+  const ajusta = (i) => (i === null || i === undefined || i < 0 ? i : (i > idx ? i - 1 : (i === idx ? -1 : i)));
+  room.dealer = room.dealer > idx ? room.dealer - 1 : (room.dealer === idx ? -1 : room.dealer);
+  room.gringoBy = eraGringo ? null : ajusta(room.gringoBy);
+  room.turn = Math.max(0, ajusta(room.turn) === -1 ? idx : ajusta(room.turn));
+  if (room.turn >= room.players.length) room.turn = 0;
+  if (room.pending) {
+    const dono = ajusta(room.pending.player);
+    const alvo = room.pending.target ? ajusta(room.pending.target.p) : null;
+    if (dono < 0 || (room.pending.target && alvo < 0)) room.pending = null;
+    else {
+      room.pending.player = dono;
+      if (room.pending.target) room.pending.target.p = alvo;
+      room.pending.reveal = (room.pending.reveal || [])
+        .map((r) => ({ p: ajusta(r.p), s: r.s })).filter((r) => r.p >= 0);
+    }
+  }
+  room.chat.forEach((m) => { if (m.i >= 0) m.i = ajusta(m.i); });
+  room.rematch = room.rematch.filter((t) => t !== p.token);
+  room.fx = null;
+
+  if (p.token === room.hostToken) transferHost(room);
+
+  // Se quem saiu tinha dito gringo, ou já não há com quem jogar, a ronda acaba
+  if (room.phase === 'play' || room.phase === 'peek') {
+    if (room.players.filter((x) => present(x)).length < MIN_PLAYERS) {
+      event(room, 'leave', `${p.name} saiu: ficaram poucos jogadores e a ronda acabou.`);
+      endRound(room);
+    } else if (eraGringo) {
+      event(room, 'leave', `${p.name} saiu depois de dizer gringo: contam-se os pontos.`);
+      endRound(room);
+    } else if (room.phase === 'peek' && !peekBlocked(room)) {
+      startPlay(room);
+    } else if (room.phase === 'play' && eraVez) {
+      room.drawn = null;
+      room.pending = null;
+      room.turn = (idx - 1 + room.players.length) % room.players.length;
+      advance(room);
+    }
+  }
+  return p;
+}
+
+// Espetadores à espera de lugar entram no início da ronda seguinte.
+// Entram com a média dos pontos dos outros, para não terem vantagem por chegarem tarde.
+function seatWaitingSpectators(room) {
+  const esperam = room.spectators.filter((x) => x.connected && x.wants);
+  if (!esperam.length) return;
+  const totais = room.players.map((p) => p.total);
+  const media = totais.length ? Math.round(totais.reduce((a, b) => a + b, 0) / totais.length) : 0;
+  esperam.forEach((sp) => {
+    if (room.players.length >= MAX_PLAYERS) return;
+    const i = room.spectators.indexOf(sp);
+    if (i >= 0) room.spectators.splice(i, 1);
+    const p = makePlayer(sp.token, sp.socketId, sp.name, { total: media });
+    room.players.push(p);
+    if (!room.hostToken) room.hostToken = p.token;
+    event(room, 'join', media
+      ? `${p.name} entrou para a mesa com ${media} pontos (a média dos outros).`
+      : `${p.name} entrou para a mesa.`);
+  });
 }
 
 function scheduleCleanup(room) {
@@ -539,11 +676,13 @@ function view(room, me, viewerToken) {
     pending: pend ? { type: pend.type, player: pend.player, stage: pend.stage, target: pend.target } : null,
     turnLeftMs: room.deadline && room.phase === 'play' ? Math.max(0, room.deadline - now) : null,
     fx: room.fx,
-    spectators: room.spectators.filter((x) => x.connected).map((x) => x.name),
+    spectators: room.spectators.filter((x) => x.connected).map((x) => ({ name: x.name, wants: !!x.wants })),
+    iWant: me < 0 && room.spectators.some((x) => x.token === viewerToken && x.wants),
     rematch: room.rematch.map((t) => room.players.findIndex((p) => p.token === t)).filter((i) => i >= 0),
     players: room.players.map((p, i) => ({
       name: p.name,
       bot: !!p.bot,
+      level: p.level || null,
       connected: p.connected,
       graceMs: !p.connected && p.graceUntil > now ? p.graceUntil - now : 0,
       q: netQuality(p),
@@ -556,6 +695,7 @@ function view(room, me, viewerToken) {
       muted: !!p.muted,
       cam: !!p.cam,
       typing: !!(p.typingUntil && p.typingUntil > now),
+      stats: p.stats || null,
       hand: p.hand.map((c, s) => {
         if (c === null) return null;
         const peeking = isRevealed(i, s);
@@ -572,6 +712,8 @@ function view(room, me, viewerToken) {
     chat: room.chat.slice(-60).map((m) => ({ i: m.i, name: m.name, text: m.text, t: m.t, mine: m.tok === viewerToken })),
     matchOver: room.matchOver,
     champions: room.champions || null,
+    history: room.history || [],
+    awards: room.awards || [],
   };
 }
 
@@ -638,8 +780,25 @@ function handleAction(room, idx, a, err) {
       if (!isHost || room.phase !== 'lobby') return;
       if (room.players.length >= MAX_PLAYERS) return err('Sala cheia (máximo 6 jogadores).');
       const name = bot.NAMES.find((n) => !room.players.some((x) => x.name === n)) || 'Bot ' + (room.players.length + 1);
-      room.players.push(makePlayer(crypto.randomUUID(), null, name, { bot: true }));
+      const nivel = ['facil', 'normal', 'dificil'].includes(a.level) ? a.level : (room.options.botLevel || 'normal');
+      room.players.push(makePlayer(crypto.randomUUID(), null, name, { bot: true, level: nivel }));
       event(room, 'join', `${name} entrou na sala.`);
+      break;
+    }
+    case 'kick': {
+      // O anfitrião tira alguém da mesa (por exemplo, quem fechou o browser e não volta)
+      if (!isHost) return err('Só o anfitrião pode tirar jogadores da mesa.');
+      const alvo = room.players[a.index];
+      if (!alvo) return;
+      if (alvo.token === room.hostToken) return err('Não te podes tirar a ti próprio.');
+      const nome = alvo.name;
+      removePlayerAt(room, a.index);
+      event(room, 'leave', `${nome} foi tirado da mesa pelo anfitrião.`);
+      const sock = alvo.socketId && io.sockets.sockets.get(alvo.socketId);
+      if (sock) {
+        sock.emit('toast', { kind: 'error', text: 'O anfitrião tirou-te da mesa. Podes voltar a entrar como espetador.' });
+        sock.data.token = null;
+      }
       break;
     }
     case 'removeBot': {
@@ -690,6 +849,7 @@ function handleAction(room, idx, a, err) {
       room.discard.push(old);
       room.snapOpen = true;
       room.covers = 0;
+      room.snapAt = Date.now();
       event(room, 'swap', `${p.name} trocou uma carta e jogou ${cardText(old)}.`, [{ p: idx, s: a.slot }], idx);
       finishTurn(room);
       break;
@@ -701,6 +861,7 @@ function handleAction(room, idx, a, err) {
       room.discard.push(c);
       room.snapOpen = true;
       room.covers = 0;
+      room.snapAt = Date.now();
       event(room, 'discard', `${p.name} jogou ${cardText(c)} na mesa.`, [], idx);
       afterDrawnPlayed(room, idx, c);
       break;
@@ -717,12 +878,15 @@ function handleAction(room, idx, a, err) {
         p.hand[a.slot] = null;
         room.discard.push(c, mine);
         room.covers = 1; // já houve uma carta a cobrir
+        conta(p, 'pairs');
         event(room, 'double', `${p.name} jogou um par: ${cardText(c)} + ${cardText(mine)}!`, [{ p: idx, s: a.slot }], idx);
         if (cardsLeft(p) === 0 && room.gringoBy === null) declareGringo(room, idx, true);
         afterDrawnPlayed(room, idx, c);
       } else {
         room.discard.push(c);
         room.covers = 0;
+        room.snapAt = Date.now();
+        conta(p, 'fails');
         const cell = penalize(room, idx);
         event(room, 'fail', `${p.name} tentou fazer par mas enganou-se (${cardText(mine)} ≠ ${c.rank}). Apanha uma carta sem ver.`,
           [{ p: idx, s: a.slot }].concat(cell ? [cell] : []), idx);
@@ -746,10 +910,12 @@ function handleAction(room, idx, a, err) {
       const top = room.discard[room.discard.length - 1];
       const c = p.hand[a.slot];
       if (c.rank !== top.rank) {
+        conta(p, 'fails');
         const cell = penalize(room, idx);
         event(room, 'fail', `${p.name} enganou-se (mostrou ${cardText(c)}, não é ${top.rank}) e apanha uma carta sem ver.`,
           [{ p: idx, s: a.slot }].concat(cell ? [cell] : []), idx);
       } else if (coverClosed(room)) {
+        conta(p, 'fails');
         const cell = penalize(room, idx);
         event(room, 'fail', `${p.name} chegou tarde: o ${top.rank} já tinha sido coberto. Fica com o ${cardText(c)} e apanha uma carta sem ver.`,
           [{ p: idx, s: a.slot }].concat(cell ? [cell] : []), idx);
@@ -757,6 +923,11 @@ function handleAction(room, idx, a, err) {
         room.discard.push(c);
         p.hand[a.slot] = null;
         room.covers++;
+        conta(p, 'covers');
+        if (room.snapAt) {
+          const ms = Date.now() - room.snapAt;
+          if (p.stats.fastest === null || ms < p.stats.fastest) p.stats.fastest = ms;
+        }
         event(room, 'snap', `${p.name} cobriu com ${cardText(c)}!`, [], idx);
         if (cardsLeft(p) === 0 && room.gringoBy === null) {
           declareGringo(room, idx, true);
@@ -777,10 +948,12 @@ function handleAction(room, idx, a, err) {
       const top = room.discard[room.discard.length - 1];
       const c = t.hand[a.ts];
       if (c.rank !== top.rank) {
+        conta(p, 'fails');
         const cell = penalize(room, idx);
         event(room, 'fail', `${p.name} tentou cobrir com uma carta de ${t.name}, mas era ${cardText(c)}. Apanha uma carta sem ver.`,
           [{ p: a.tp, s: a.ts }].concat(cell ? [cell] : []), idx);
       } else if (coverClosed(room)) {
+        conta(p, 'fails');
         const cell = penalize(room, idx);
         event(room, 'fail', `${p.name} chegou tarde: o ${top.rank} já tinha sido coberto. Apanha uma carta sem ver.`,
           [{ p: a.tp, s: a.ts }].concat(cell ? [cell] : []), idx);
@@ -793,6 +966,7 @@ function handleAction(room, idx, a, err) {
         } else {
           t.hand[a.ts] = null;
         }
+        conta(p, 'covers');
         event(room, 'steal', `${p.name} cobriu com o ${cardText(c)} de ${t.name}` +
           (hasCards ? ' e deu-lhe uma carta sua!' : '!'), [{ p: a.tp, s: a.ts }], idx);
         if (cardsLeft(p) === 0 && room.gringoBy === null) {
@@ -807,11 +981,15 @@ function handleAction(room, idx, a, err) {
     }
     case 'setOption': {
       if (!isHost || (room.phase !== 'lobby' && room.phase !== 'end')) return;
-      if (!['multiCover', 'autoImmediate', 'rounds', 'turnTimer'].includes(a.key)) return;
+      if (!['multiCover', 'autoImmediate', 'rounds', 'turnTimer', 'botLevel'].includes(a.key)) return;
       if (a.key === 'rounds') {
         const n = Math.round(Number(a.value));
         if (!Number.isFinite(n) || n < 0 || n > 20) return err('As rondas têm de ser entre 1 e 20 (ou sem limite).');
         room.options.rounds = n;
+      } else if (a.key === 'botLevel') {
+        if (!['facil', 'normal', 'dificil'].includes(a.value)) return;
+        room.options.botLevel = a.value;
+        room.players.forEach((x) => { if (x.bot) x.level = a.value; });
       } else if (a.key === 'turnTimer') {
         const n = Math.round(Number(a.value));
         if (!TURN_TIMERS.includes(n)) return;
@@ -824,6 +1002,7 @@ function handleAction(room, idx, a, err) {
         autoImmediate: room.options.autoImmediate ? 'quem fica sem cartas acaba logo a ronda' : 'quando alguém fica sem cartas, os outros jogam mais uma vez',
         rounds: room.options.rounds === 0 ? 'jogo sem limite de rondas' : `o jogo tem ${room.options.rounds} ronda(s)`,
         turnTimer: room.options.turnTimer ? `cada jogada tem ${room.options.turnTimer} segundos` : 'sem limite de tempo por jogada',
+        botLevel: `os bots passam a jogar no nível ${{ facil: 'fácil', normal: 'normal', dificil: 'difícil' }[room.options.botLevel]}`,
       }[a.key];
       event(room, 'info', `Regra alterada: ${txt}.`, [], idx);
       break;
@@ -991,6 +1170,13 @@ io.on('connection', (socket) => {
     const sp = room.spectators[si];
     if (a.type === 'chat') {
       if (pushChat(room, sp, -1, a.text, err)) broadcast(room);
+    } else if (a.type === 'wantPlay') {
+      if (room.players.length >= MAX_PLAYERS && !sp.wants) return err('A mesa está cheia. Fico atento a lugares livres.');
+      sp.wants = !sp.wants;
+      event(room, 'info', sp.wants
+        ? `${sp.name} quer entrar na ronda seguinte.`
+        : `${sp.name} já não quer entrar.`);
+      broadcast(room);
     } else if (a.type === 'sit') {
       if (room.phase !== 'lobby') return err('Só podes sentar-te na sala de espera.');
       if (room.players.length >= MAX_PLAYERS) return err('A sala está cheia.');

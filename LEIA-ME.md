@@ -121,3 +121,29 @@ Testes feitos a partidas completas (humanos e bots), a quedas de ligação, a re
 - **Sala de espera cortada no telemóvel.** O painel era mais largo do que o ecrã, com o texto e o botão de copiar o link cortados.
 - **Botão "Copiar link" pequeno de mais** para o dedo no telemóvel.
 - **Avisos a taparem a mesa no telemóvel.** Agora mostram-se no máximo dois de cada vez, mais pequenos, e mensagens repetidas juntam-se numa só (×2, ×3...).
+
+## Novidades (16 dez 2026)
+
+### Controlo do anfitrião
+
+- **Tirar alguém da mesa:** o ✕ ao lado do nome de cada jogador (só o anfitrião o vê). Serve para quem fechou o browser e não volta, e também para bots. As cartas dele voltam ao baralho e o jogo continua. Se quem sair tiver dito gringo, ou ficar só um jogador, a ronda acaba.
+- **Espetadores entram na ronda seguinte:** quem chega a meio carrega em "Quero entrar na ronda seguinte" e é sentado automaticamente quando a ronda nova começa. Entra com a média dos pontos dos outros, para não ter vantagem por chegar tarde.
+
+### Cartas a voarem
+
+As cartas viajam pelo ecrã nas trocas do Valete e do Rei, nas coberturas (incluindo quando se usa a carta de outro jogador), nas penalizações e ao tirar do baralho. Assim vê-se logo o que aconteceu, em vez de só um brilho.
+
+### Resumo por ronda e prémios
+
+- Tabela **ronda a ronda** no fim de cada ronda e no fim do jogo, com o melhor de cada ronda a verde e a linha dos totais.
+- **Prémios** no fim do jogo: Reflexos de gato (quem cobriu mais depressa), Rei das coberturas, Mão mais rápida do que a cabeça (mais enganos), Fazedor de pares, Mestre das figuras, Gatilho fácil e Melhor ronda.
+
+### Bots com níveis
+
+Na sala de espera escolhe-se **🙂 Fácil**, **😐 Normal** ou **😈 Difícil**. Muda a memória (o fácil esquece-se de cartas que viu), os reflexos a cobrir, a vontade de trocar cartas e o cuidado a dizer gringo. Numa mesa com os três níveis, ao fim de 30 rondas: fácil 12,5 pontos por ronda e 5 rondas ganhas; normal 11,3 e 9; difícil 7,5 e 17.
+
+### Telemóvel
+
+- **Instalar no ecrã inicial:** ícone próprio e abertura sem a barra do browser. No Android aparece um botão "Instalar no telemóvel"; no iPhone é pelo botão de partilha do Safari → Adicionar ao ecrã principal. Funciona pelo endereço do Render (https).
+- **Partilhar a sala** pelo menu do telemóvel (WhatsApp, mensagens) em vez de só copiar o link.
+- **Vibração** quando é a tua vez (Android; liga-se e desliga-se nas definições ⚙️).
