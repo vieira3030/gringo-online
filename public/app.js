@@ -143,14 +143,35 @@ QUICK.forEach((q) => {
 });
 
 /* ---------------- Avisos (toasts) ---------------- */
+// Mostra um aviso no canto. Mensagens repetidas juntam-se numa só (com x2, x3...),
+// e no telemóvel mostram-se menos de cada vez para não taparem a mesa.
 function toast(text, kind = 'info', icon) {
   const icons = { success: '✅', error: '⚠️', power: '✨', gold: '🔔', info: 'ℹ️' };
+  const caixa = $('toasts');
+  const maximo = window.innerWidth <= 700 ? 2 : 4;
+
+  // Se a mesma mensagem ainda está no ecrã, só conta mais uma em vez de empilhar
+  const igual = [...caixa.children].find((e) => e.dataset.msg === text && !e.classList.contains('out'));
+  if (igual) {
+    const n = (Number(igual.dataset.n) || 1) + 1;
+    igual.dataset.n = n;
+    const marca = igual.querySelector('.tn') || igual.appendChild(el('span', 'tn'));
+    marca.textContent = '×' + n;
+    clearTimeout(Number(igual.dataset.timer));
+    igual.dataset.timer = setTimeout(() => {
+      igual.classList.add('out');
+      setTimeout(() => igual.remove(), 300);
+    }, 3800);
+    return;
+  }
+
   const t = document.createElement('div');
   t.className = 'toast ' + kind;
-  t.innerHTML = `<span class="ti">${icon || icons[kind] || 'ℹ️'}</span><span>${esc(text)}</span>`;
-  $('toasts').appendChild(t);
-  while ($('toasts').children.length > 4) $('toasts').firstChild.remove();
-  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, 3800);
+  t.dataset.msg = text;
+  t.innerHTML = `<span class="ti">${icon || icons[kind] || 'ℹ️'}</span><span class="tt">${esc(text)}</span>`;
+  caixa.appendChild(t);
+  while (caixa.children.length > maximo) caixa.firstChild.remove();
+  t.dataset.timer = setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, 3800);
 }
 
 /* ---------------- Janela (modal) ---------------- */

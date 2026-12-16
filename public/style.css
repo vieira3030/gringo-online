@@ -145,7 +145,7 @@ input:focus { border-color: var(--gold); }
   font-weight: 800; padding: 6px 16px; border-radius: 999px; font-size: 13px; letter-spacing: .5px;
   box-shadow: 0 6px 20px rgba(229,72,77,.4); animation: pop .4s;
 }
-.lobby-panel { text-align: center; max-width: 520px; }
+.lobby-panel { text-align: center; max-width: 520px; width: 100%; min-width: 0; }
 .lobby-panel h3 { margin: 0 0 6px; font: 800 26px 'Playfair Display', serif; }
 .lobby-panel p { color: rgba(255,255,255,.8); margin: 0 0 14px; }
 .lobby-players { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 16px; }
@@ -153,7 +153,7 @@ input:focus { border-color: var(--gold); }
 .lobby-player .avatar { width: 28px; height: 28px; font-size: 13px; }
 .lobby-empty { border: 2px dashed rgba(255,255,255,.2); padding: 6px 14px; border-radius: 999px; color: rgba(255,255,255,.45); }
 .share-row { display: flex; gap: 8px; margin-bottom: 14px; }
-.share-row input { font-size: 13px; }
+.share-row input { font-size: 13px; min-width: 0; }
 
 /* ---------- Instrução principal ---------- */
 .prompt {
@@ -561,11 +561,26 @@ input:focus { border-color: var(--gold); }
   .my-seat { padding: 10px; }
   .prompt { padding: 10px 12px; font-size: 14px; }
   .actions .btn { flex: 1 1 140px; padding: 12px 10px; font-size: 14px; white-space: normal; }
-  .toasts { top: 56px; bottom: auto; right: 10px; left: 10px; width: auto; }
+  .toasts { top: 56px; bottom: auto; right: 8px; left: 8px; width: auto; gap: 5px; }
+  .toast { padding: 8px 11px; font-size: 13px; border-radius: 10px; }
+  .toast .ti { font-size: 15px; }
   .modal-card { padding: 18px; }
   input, .chat-form input, .set-row select { font-size: 16px; }
   .quick { padding: 6px 10px; }
   .podium .pod { width: 80px; }
   .results-table td, .results-table th { padding: 8px 4px; font-size: 13px; }
   .vtile .vq { left: 3px; top: 3px; }
+  /* Sala de espera no telemóvel: tudo dentro do ecrã e com espaço para o dedo */
+  .lobby-panel h3 { font-size: 21px; }
+  .lobby-panel p { font-size: 13px; }
+  .share-row { flex-wrap: wrap; }
+  .share-row input { flex: 1 1 160px; }
+  .lobby-player, .lobby-empty { font-size: 13px; padding: 5px 10px 5px 5px; }
+  .chip-btn { padding: 9px 11px; font-size: 12px; }
+  .lobby-panel .btn { white-space: normal; max-width: 100%; }
+  .room-chip b { letter-spacing: 2px; font-size: 14px; }
 }
+
+/* Contador de mensagens repetidas no aviso */
+.toast .tn { margin-left: auto; font-weight: 800; color: var(--muted); font-size: 12px; align-self: center; }
+.toast .tt { flex: 1; min-width: 0; }
