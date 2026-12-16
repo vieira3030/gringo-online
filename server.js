@@ -846,12 +846,15 @@ function handleAction(room, idx, a, err) {
       if (!validSlot(a.slot)) return;
       const old = p.hand[a.slot];
       p.hand[a.slot] = room.drawn;
+      room.drawn = null;
       room.discard.push(old);
       room.snapOpen = true;
       room.covers = 0;
       room.snapAt = Date.now();
       event(room, 'swap', `${p.name} trocou uma carta e jogou ${cardText(old)}.`, [{ p: idx, s: a.slot }], idx);
-      finishTurn(room);
+      // O poder é da figura que vai para a mesa, mesmo que tenha saído da mão:
+      // se eu tirar um Rei e jogar a minha Dama, fico com o Rei e uso o poder da Dama.
+      afterDrawnPlayed(room, idx, old);
       break;
     }
     case 'discard': {
@@ -1325,4 +1328,4 @@ process.on('SIGINT', shutdown);
   });
 })();
 
-module.exports = { rooms };
+module.exports = { rooms, broadcast };

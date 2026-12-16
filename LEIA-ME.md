@@ -147,3 +147,9 @@ Na sala de espera escolhe-se **🙂 Fácil**, **😐 Normal** ou **😈 Difícil
 - **Instalar no ecrã inicial:** ícone próprio e abertura sem a barra do browser. No Android aparece um botão "Instalar no telemóvel"; no iPhone é pelo botão de partilha do Safari → Adicionar ao ecrã principal. Funciona pelo endereço do Render (https).
 - **Partilhar a sala** pelo menu do telemóvel (WhatsApp, mensagens) em vez de só copiar o link.
 - **Vibração** quando é a tua vez (Android; liga-se e desliga-se nas definições ⚙️).
+
+## Poderes e feedback (16 dez 2026, noite)
+
+- **O poder é da carta que vai para a mesa.** Se tirares um Rei do baralho e decidires ficar com ele, trocando-o pela tua Dama, é a Dama que vai para a mesa — e é o poder da Dama que ganhas. O mesmo para o Valete. Antes só contava a carta tirada do baralho.
+- **Anúncio grande no meio do ecrã** quando acontece algo importante: poder da Dama, do Valete ou do Rei (roxo), par e cobertura (verde), engano e gringo (vermelho). Diz sempre quem foi e o que vai acontecer.
+- **Carta espreitada em grande.** Ao usar a Dama ou o Rei, a carta aparece ampliada no meio do ecrã com "memoriza!", em vez de só acender na mão. Desaparece quando acabas o poder.
