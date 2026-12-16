@@ -153,3 +153,5 @@ Na sala de espera escolhe-se **🙂 Fácil**, **😐 Normal** ou **😈 Difícil
 - **O poder é da carta que vai para a mesa.** Se tirares um Rei do baralho e decidires ficar com ele, trocando-o pela tua Dama, é a Dama que vai para a mesa — e é o poder da Dama que ganhas. O mesmo para o Valete. Antes só contava a carta tirada do baralho.
 - **Anúncio grande no meio do ecrã** quando acontece algo importante: poder da Dama, do Valete ou do Rei (roxo), par e cobertura (verde), engano e gringo (vermelho). Diz sempre quem foi e o que vai acontecer.
 - **Carta espreitada em grande.** Ao usar a Dama ou o Rei, a carta aparece ampliada no meio do ecrã com "memoriza!", em vez de só acender na mão. Desaparece quando acabas o poder.
+
+- **Cobrir sem perder o poder.** Se jogares uma figura e tiveres outra igual na mão (dois Valetes, por exemplo), aparece o botão "⚡ Também tenho um J": pões a segunda por cima, ficas com menos uma carta, e o poder continua à tua espera para usares a seguir. Vale para a Dama, o Valete e o Rei.
