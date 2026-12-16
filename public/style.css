@@ -662,3 +662,4 @@ input:focus { border-color: var(--gold); }
   .zoom-carta .card { --w: 110px; }
   .zoom-carta .zc-label { font-size: 13px; padding: 6px 12px; }
 }
+.icon-btn.sair:hover { background: rgba(229,72,77,.22); border-color: rgba(229,72,77,.5); }

@@ -293,6 +293,43 @@ function copiarMesmo(url) {
 }
 $('copyBtn').onclick = copyLink;
 
+/* ---------------- Sair da sala ---------------- */
+// Volta ao ecrã inicial: avisa o servidor, fecha a voz e limpa tudo o que era desta sala
+function sairDaSala() {
+  const code = joined ? joined.code : '';
+  try { socket.emit('action', { type: 'leave' }); } catch (e) { /* já estava fora */ }
+  try { if (window.Voice && Voice.active) Voice.leave(); } catch (e) { /* não estava na voz */ }
+  if (code) LS.del(tokKey(code));
+  LS.del(lastKey);
+  lastChatT = 0;
+  unread = 0;
+  bubbles = {};
+  mode = null;
+  coverSel = null;
+  closeModal();
+  escondeCartaGrande();
+  $('toasts').innerHTML = '';
+  $('chatDot').classList.add('hidden');
+  history.replaceState(null, '', location.pathname);
+  $('codeInput').value = '';
+  document.title = 'Gringo Online';
+  showLanding('');
+}
+
+$('exitBtn').onclick = () => {
+  const box = el('div');
+  box.appendChild(el('h2', '', '🚪 Sair da sala?'));
+  const emJogo = S && (S.phase === 'play' || S.phase === 'peek') && !S.spectator;
+  box.appendChild(el('p', 'confirm-text', emJogo
+    ? 'Estás a meio de uma ronda. Se saíres, as tuas cartas voltam ao baralho e perdes os pontos deste jogo. Podes sempre voltar a entrar com o código da sala.'
+    : 'Voltas ao ecrã inicial. Podes entrar outra vez com o código da sala.'));
+  const acoes = el('div', 'modal-actions');
+  acoes.appendChild(btn('Ficar', closeModal));
+  acoes.appendChild(btn('Sim, sair', () => { closeModal(); sairDaSala(); }, 'danger'));
+  box.appendChild(acoes);
+  openModal(box, 'sair');
+};
+
 /* ---------------- Instalar no telemóvel ---------------- */
 // O service worker não guarda o jogo em cache (só os ícones), por isso as
 // atualizações aparecem sempre; serve para o jogo poder ir para o ecrã inicial.
