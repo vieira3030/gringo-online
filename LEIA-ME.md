@@ -111,3 +111,13 @@ O ecrã de jogo foi adaptado a telemóveis: adversários em duas colunas, cartas
 ### Testes
 
 Os testes que usei estão na pasta de trabalho da conversa, não neste projeto. Para as variáveis `BOT_SCALE` (bots mais rápidos) e `GRACE_MS` (tempo de graça) existem no servidor só para testes.
+
+## Correções (16 dez 2026)
+
+Testes feitos a partidas completas (humanos e bots), a quedas de ligação, a reinícios do servidor e à interface no PC e no telemóvel. O que estava mal e ficou corrigido:
+
+- **Autogringo na própria vez travava o jogo.** Quem cobria a mesa com a sua última carta durante a sua própria vez ficava com a vez presa, apesar de já não poder jogar. Agora a vez passa logo ao seguinte e a carta que tivesse acabado de tirar vai para a mesa.
+- **Uma falha de rede podia expulsar alguém do jogo.** Se a ligação caísse no fim de uma ronda e o anfitrião começasse logo a seguinte, a pessoa perdia o lugar e os pontos e voltava como espetador. Agora quem está dentro dos 15 segundos de graça mantém o lugar.
+- **Sala de espera cortada no telemóvel.** O painel era mais largo do que o ecrã, com o texto e o botão de copiar o link cortados.
+- **Botão "Copiar link" pequeno de mais** para o dedo no telemóvel.
+- **Avisos a taparem a mesa no telemóvel.** Agora mostram-se no máximo dois de cada vez, mais pequenos, e mensagens repetidas juntam-se numa só (×2, ×3...).

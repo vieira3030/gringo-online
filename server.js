@@ -106,7 +106,9 @@ function drawFromDeck(room) {
 }
 
 function startRound(room) {
-  room.players = room.players.filter((p) => p.connected);
+  // Mantém quem ainda está dentro do tempo de graça: uma falha de rede de 2 segundos
+  // no fim de uma ronda não pode deixar a pessoa de fora do jogo (e sem os seus pontos).
+  room.players = room.players.filter((p) => present(p));
   room.deck = newDeck();
   room.discard = [];
   room.drawn = null;
@@ -194,6 +196,20 @@ function declareGringo(room, idx, auto) {
     ? `${pname(room, idx)} ficou sem cartas: AUTOGRINGO! Os outros jogam mais uma vez.`
     : `${pname(room, idx)} disse GRINGO! As cartas dele ficam bloqueadas. Os outros jogam mais uma vez.`, [], idx);
   if (room.finalTurnsLeft <= 0) endRound(room);
+}
+
+// Quem diz (auto)gringo não joga mais nessa ronda. Se a vez era dele, passa já ao seguinte.
+// A carta que tivesse acabado de tirar vai para a mesa (tem de ir para algum lado).
+function passTurnIfGringo(room, idx) {
+  if (room.phase !== 'play' || room.turn !== idx || room.gringoBy !== idx) return;
+  if (room.drawn) {
+    room.discard.push(room.drawn);
+    room.drawn = null;
+    room.snapOpen = true;
+    room.covers = 0;
+  }
+  room.pending = null;
+  advance(room);
 }
 
 function endRound(room) {
@@ -742,7 +758,10 @@ function handleAction(room, idx, a, err) {
         p.hand[a.slot] = null;
         room.covers++;
         event(room, 'snap', `${p.name} cobriu com ${cardText(c)}!`, [], idx);
-        if (cardsLeft(p) === 0 && room.gringoBy === null) declareGringo(room, idx, true);
+        if (cardsLeft(p) === 0 && room.gringoBy === null) {
+          declareGringo(room, idx, true);
+          passTurnIfGringo(room, idx);
+        }
       }
       break;
     }
@@ -776,8 +795,13 @@ function handleAction(room, idx, a, err) {
         }
         event(room, 'steal', `${p.name} cobriu com o ${cardText(c)} de ${t.name}` +
           (hasCards ? ' e deu-lhe uma carta sua!' : '!'), [{ p: a.tp, s: a.ts }], idx);
-        if (cardsLeft(p) === 0 && room.gringoBy === null) declareGringo(room, idx, true);
-        else if (cardsLeft(t) === 0 && room.gringoBy === null) declareGringo(room, a.tp, true);
+        if (cardsLeft(p) === 0 && room.gringoBy === null) {
+          declareGringo(room, idx, true);
+          passTurnIfGringo(room, idx);
+        } else if (cardsLeft(t) === 0 && room.gringoBy === null) {
+          declareGringo(room, a.tp, true);
+          passTurnIfGringo(room, a.tp);
+        }
       }
       break;
     }
