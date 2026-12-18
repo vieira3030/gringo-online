@@ -24,10 +24,13 @@
     <div class="suits-deco"><span class="r">♥</span><span>♠</span><span class="r">♦</span><span>♣</span></div>
     <h1>Gringo</h1>
     <p class="sub">Jogo de cartas online · 2 a 6 jogadores</p>
-    <label class="field">
+    <div class="field">
       <span>O teu nome</span>
-      <input id="nameInput" maxlength="16" placeholder="Ex.: André" autocomplete="off">
-    </label>
+      <div class="name-row">
+        <button id="perfilBtn" class="avatar-pick" title="Mudar avatar e ver o código pessoal">🦊</button>
+        <input id="nameInput" maxlength="16" placeholder="Ex.: André" autocomplete="off">
+      </div>
+    </div>
     <button id="createBtn" class="btn primary lg">Criar sala nova</button>
     <div class="divider"><span>ou entra numa sala</span></div>
     <div class="row">
@@ -37,6 +40,7 @@
     <div id="joinError" class="form-error"></div>
     <button id="resumeBtn" class="btn secondary hidden"></button>
     <button class="link-btn" data-open-rules>Como se joga?</button>
+    <button class="link-btn" id="tutorialBtn">🎓 Ver tutorial</button>
     <button class="link-btn" id="landingRank">🏅 Ranking entre amigos</button>
     <button class="btn secondary hidden" id="installBtn">📲 Instalar no telemóvel</button>
   </div>
@@ -58,7 +62,8 @@
     <button id="camBtn" class="icon-btn cam-btn hidden" title="Ligar câmara">📷</button>
     <button id="micOffBtn" class="icon-btn mic-off hidden" title="Sair da voz">✕</button>
     <button id="soundBtn" class="icon-btn" title="Som"></button>
-    <button id="rankBtn" class="icon-btn" title="Ranking">🏅</button>
+    <button id="perfilBtn2" class="icon-btn" title="O teu perfil (avatar e código pessoal)">👤</button>
+    <button id="rankBtn" class="icon-btn" title="Ranking e estatísticas">🏅</button>
     <button id="settingsBtn" class="icon-btn" title="Definições (microfone, câmara, colunas…)">⚙️</button>
     <button class="icon-btn" data-open-rules title="Regras">?</button>
     <button class="icon-btn sair" id="exitBtn" title="Sair da sala">🚪</button>

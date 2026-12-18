@@ -189,7 +189,14 @@ function closeModal() { $('modal').classList.add('hidden'); modalKind = null; }
 $('modalClose').onclick = closeModal;
 $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) closeModal(); });
 document.querySelectorAll('[data-open-rules]').forEach((b) => {
-  b.onclick = () => openModal($('rulesTpl').content.cloneNode(true), 'rules');
+  b.onclick = () => {
+    const corpo = $('rulesTpl').content.cloneNode(true);
+    // Atalho para a visita guiada, a partir das regras
+    const linha = el('div', 'modal-actions');
+    linha.appendChild(btn('🎓 Ver tutorial no ecrã', () => Tutorial.comeca(), 'secondary'));
+    corpo.appendChild(linha);
+    openModal(corpo, 'rules');
+  };
 });
 
 /* ---------------- Entrar na sala ---------------- */
@@ -202,6 +209,48 @@ const lastKey = 'gringo_last' + sfx;
 const nameKey = 'gringo_name' + sfx;
 $('nameInput').value = LS.get(nameKey) || (TAB ? '' : LS.get('gringo_name')) || '';
 if (params.get('sala')) $('codeInput').value = params.get('sala').toUpperCase();
+
+/* ---------------- Perfil: código pessoal e avatar ----------------
+   O código pessoal fica guardado neste browser e vai com cada entrada na sala.
+   É por ele que o ranking sabe que és tu, mesmo que escrevas o nome de outra
+   maneira — e impede que outra pessoa fique com os teus pontos só por escrever
+   o teu nome. Pode ser copiado para outro aparelho (telemóvel, outro PC). */
+const AVATARES = ['🦊', '🐼', '🐸', '🐧', '🦉', '🐙', '🦁', '🐯', '🐨', '🐮', '🐷', '🐵',
+  '🦄', '🐢', '🦖', '🐝', '🦋', '🐺', '🦈', '🐲', '👻', '👽', '🤠', '🥷'];
+const pidKey = 'gringo_pid' + sfx;
+const avatarKey = 'gringo_avatar' + sfx;
+
+// Gera um código novo: 16 caracteres ao acaso, suficientes para nunca repetir
+function novoPid() {
+  const letras = 'abcdefghijkmnopqrstuvwxyz23456789';
+  let s = '';
+  const n = new Uint8Array(16);
+  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(n);
+  else for (let i = 0; i < 16; i++) n[i] = Math.floor(Math.random() * 256);
+  for (let i = 0; i < 16; i++) s += letras[n[i] % letras.length];
+  return s;
+}
+function meuPid() {
+  let v = LS.get(pidKey);
+  if (!v || v.length < 8) { v = novoPid(); LS.set(pidKey, v); }
+  return v;
+}
+// Avatar: se ainda não escolheu nenhum, sai um ao acaso (pode trocar depois)
+function meuAvatar() {
+  let v = LS.get(avatarKey);
+  if (!AVATARES.includes(v)) { v = AVATARES[Math.floor(Math.random() * AVATARES.length)]; LS.set(avatarKey, v); }
+  return v;
+}
+function setMeuAvatar(v) {
+  if (!AVATARES.includes(v)) return;
+  LS.set(avatarKey, v);
+  renderPerfilBtn();
+  if (joined) act('setProfile', { avatar: v, pid: meuPid() }); // os outros veem logo o avatar novo
+}
+function renderPerfilBtn() {
+  const b = $('perfilBtn');
+  if (b) b.textContent = meuAvatar();
+}
 
 function showLanding(msg) {
   joined = null;
@@ -219,7 +268,7 @@ function join(code) {
   if (!name) { $('joinError').textContent = 'Escreve o teu nome primeiro.'; $('nameInput').focus(); return; }
   LS.set(nameKey, name);
   const token = code ? LS.get(tokKey(code)) : null;
-  socket.emit('join', { name, code, token }, (res) => {
+  socket.emit('join', { name, code, token, pid: meuPid(), avatar: meuAvatar() }, (res) => {
     if (res.error) {
       if (code && /não existe/.test(res.error)) { LS.del(tokKey(code)); LS.del(lastKey); }
       if (joined) { showLanding(res.error); return; }
@@ -297,8 +346,12 @@ $('copyBtn').onclick = copyLink;
 // Volta ao ecrã inicial: avisa o servidor, fecha a voz e limpa tudo o que era desta sala
 function sairDaSala() {
   const code = joined ? joined.code : '';
+  // A voz sai primeiro, enquanto ainda estamos na sala: assim os outros recebem o aviso
+  // e o microfone e a câmara desligam-se mesmo (o indicador do browser apaga-se).
+  // Nota: Voice é declarado com const no voice.js, por isso NÃO existe em window.Voice;
+  // tem de se testar com typeof, senão isto nunca corria e o microfone ficava ligado.
+  try { if (typeof Voice !== 'undefined' && Voice.active) Voice.leave(); } catch (e) { /* não estava na voz */ }
   try { socket.emit('action', { type: 'leave' }); } catch (e) { /* já estava fora */ }
-  try { if (window.Voice && Voice.active) Voice.leave(); } catch (e) { /* não estava na voz */ }
   if (code) LS.del(tokKey(code));
   LS.del(lastKey);
   lastChatT = 0;
@@ -412,12 +465,22 @@ function btn(label, onClick, cls = 'secondary', disabled = false) {
   b.disabled = disabled;
   return b;
 }
+// Bolinha do jogador: avatar escolhido no perfil, 🤖 nos bots, senão a inicial do nome
 function avatar(i, name) {
-  const isBot = S && S.players[i] && S.players[i].bot;
-  const a = el('div', 'avatar', isBot ? '🤖' : esc((name || '?')[0].toUpperCase()));
+  const pl = S && S.players[i];
+  const isBot = pl && pl.bot;
+  const emoji = pl && pl.avatar;
+  const a = el('div', 'avatar' + (emoji && !isBot ? ' emoji' : ''),
+    isBot ? '🤖' : (emoji || esc((name || '?')[0].toUpperCase())));
   a.style.background = avatarColor(i);
   a.dataset.pi = i;
   return a;
+}
+// Nome de um jogador pelo lugar. Devolve '' se esse lugar já não existir —
+// acontece quando alguém sai ou é tirado da mesa mesmo a meio de um desenho.
+function nomeDe(i, falha = '') {
+  const p = S && S.players && S.players[i];
+  return p ? p.name : falha;
 }
 const isRed = (c) => c.suit === '♥' || c.suit === '♦';
 const myTurn = () => S && S.phase === 'play' && S.turn === S.me;
@@ -719,7 +782,7 @@ function applyFx() {
         `${S.players[fx.actor] ? S.players[fx.actor].name : ''} tirou a carta a ${nomeDono}`, 'bom', 2000);
       if (discard) { anim('fx-land', [discard]); setTimeout(() => anim('fx-good', [discard]), 50); }
       anim('fx-swap', cellEls);
-      if (!mine && involvesMe) toast(`${S.players[fx.actor].name} cobriu com uma carta tua e deu-te outra em troca!`, 'power', '🎯');
+      if (!mine && involvesMe) toast(`${nomeDe(fx.actor)} cobriu com uma carta tua e deu-te outra em troca!`, 'power', '🎯');
       else toast(fx.text, 'success', '🎯');
       break;
     }
@@ -747,7 +810,7 @@ function applyFx() {
       Sound.play('power');
       anim('fx-flip', cellEls);
       anim('fx-power', cellEls);
-      if (!mine && involvesMe) toast(fx.text.replace('uma carta de ' + S.players[S.me].name, 'uma carta TUA'), 'power', '👁');
+      if (!mine && involvesMe) toast(fx.text.replace('uma carta de ' + nomeDe(S.me), 'uma carta TUA'), 'power', '👁');
       break;
     case 'jswap':
     case 'kswap': {
@@ -759,7 +822,7 @@ function applyFx() {
         fx.kind === 'kswap' ? 'O REI TROCOU!' : 'TROCA ÀS CEGAS',
         `${quem2} ↔ ${nomeOutro}`, 'poder', 2000);
       anim('fx-swap', cellEls);
-      if (!mine && involvesMe) toast(`${S.players[fx.actor].name} trocou uma carta contigo!`, 'power', '🔀');
+      if (!mine && involvesMe) toast(`${nomeDe(fx.actor)} trocou uma carta contigo!`, 'power', '🔀');
       else if (!mine) toast(fx.text, 'power', fx.kind === 'kswap' ? '👑' : '🔀');
       break;
     }
@@ -834,7 +897,7 @@ function render() {
   const gb = $('gringoBanner');
   if (s.phase === 'play' && s.gringoBy !== null) {
     gb.classList.remove('hidden');
-    gb.textContent = `📣 ${s.players[s.gringoBy].name} disse ${s.autogringo ? 'AUTOGRINGO' : 'GRINGO'} · faltam ${s.finalTurnsLeft} jogada(s)`;
+    gb.textContent = `📣 ${nomeDe(s.gringoBy)} disse ${s.autogringo ? 'AUTOGRINGO' : 'GRINGO'} · faltam ${s.finalTurnsLeft} jogada(s)`;
   } else gb.classList.add('hidden');
   Voice.paint();
 }
@@ -927,6 +990,27 @@ function optionsBox() {
   rbox.appendChild(row);
   rr.appendChild(rbox);
   box.appendChild(rr);
+
+  // Torneio: várias partidas seguidas com tabela acumulada
+  const to = el('div', 'opt' + (s.isHost ? '' : ' ro'));
+  const tobox = el('div');
+  tobox.appendChild(el('div', '', '<b>Torneio</b><small>Várias partidas seguidas. Ganha quem vencer mais partidas; em caso de empate, quem tiver menos pontos somados.</small>'));
+  const torow = el('div', 'rounds-row');
+  [[0, 'desligado'], [3, '3 partidas'], [5, '5 partidas'], [7, '7 partidas'], [10, '10 partidas']].forEach(([n, label]) => {
+    const b = el('button', 'pill' + ((s.options.tourney || 0) === n ? ' on' : ''), label);
+    b.type = 'button';
+    b.disabled = !s.isHost;
+    b.onclick = () => act('setOption', { key: 'tourney', value: n });
+    torow.appendChild(b);
+  });
+  tobox.appendChild(torow);
+  if (s.tourney) {
+    tobox.appendChild(el('small', 'tourney-now',
+      s.tourney.over ? '🏆 Torneio terminado. A próxima revanche começa um torneio novo.'
+        : `A decorrer: partida ${s.tourney.no} de ${s.tourney.target}.`));
+  }
+  to.appendChild(tobox);
+  box.appendChild(to);
 
   // Tempo por jogada
   const tr = el('div', 'opt' + (s.isHost ? '' : ' ro'));
@@ -1117,7 +1201,7 @@ function renderPiles() {
     const c = cardEl(s.drawn, 'lg');
     if (myTurn()) c.classList.add('fx-flip');
     dr.appendChild(c);
-    $('drawnLabel').textContent = myTurn() ? 'A tua carta' : `${s.players[s.turn].name} está a decidir`;
+    $('drawnLabel').textContent = myTurn() ? 'A tua carta' : `${nomeDe(s.turn)} está a decidir`;
   }
 }
 
@@ -1292,7 +1376,7 @@ function renderPrompt() {
     if (s.phase === 'lobby') html = 'Estás a ver a sala como espetador. Quando houver um lugar livre podes sentar-te.';
     else if (s.phase === 'peek') html = 'Os jogadores estão a memorizar as cartas…';
     else if (s.phase === 'play') html = (pend ? `<b>${turnName}</b> está a usar o poder do <b>${POWER_NAME[pend.type]}</b>…` : `Vez de <b>${turnName}</b>.`) + timerBar();
-    else if (s.matchOver) html = `<b>Fim do jogo!</b> ${(s.champions || []).map((i) => esc(s.players[i].name)).join(' e ')} ganhou.`;
+    else if (s.matchOver) html = `<b>Fim do jogo!</b> ${(s.champions || []).map((i) => esc(nomeDe(i))).join(' e ')} ganhou.`;
     else html = '<b>Fim da ronda!</b> À espera do anfitrião.';
     pr.className = 'prompt';
     pr.innerHTML = `<span class="p-ico">${icon}</span><div>${html}</div>`;
@@ -1309,7 +1393,7 @@ function renderPrompt() {
     else { icon = '👀'; cls = 'turn'; html = `Escolhe <b>2 das tuas cartas</b> para veres (${peekSel.length}/2).`; }
   } else if (s.phase === 'play' && coverSel && canCover()) {
     icon = '🎯'; cls = 'warn';
-    html = `Vais cobrir o <b>${s.discardTop.rank}</b> com a carta de <b>${esc(s.players[coverSel.p].name)}</b>. Agora clica na carta <b>tua</b> que lhe vais dar.<span class="hint">Se a carta dele não for ${s.discardTop.rank}, apanhas uma carta sem ver.</span>`;
+    html = `Vais cobrir o <b>${s.discardTop.rank}</b> com a carta de <b>${esc(nomeDe(coverSel.p))}</b>. Agora clica na carta <b>tua</b> que lhe vais dar.<span class="hint">Se a carta dele não for ${s.discardTop.rank}, apanhas uma carta sem ver.</span>`;
   } else if (s.phase === 'play') {
     if (myPending() && mode === 'snap') {
       icon = '⚡'; cls = 'warn';
@@ -1332,7 +1416,7 @@ function renderPrompt() {
         html = pend.stage === 'pick'
           ? '<b>Poder do Rei:</b> clica numa carta de <b>outro jogador</b> para a veres.'
             + (cobrirComPoder() ? `<span class="hint">⚡ Tens outro ${S.discardTop.rank}? Podes pô-lo por cima primeiro, sem perder o poder.</span>` : '')
-          : `Estás a ver a carta de <b>${esc(s.players[pend.target.p].name)}</b>. Para ficares com ela, clica na carta <b>tua</b> que lhe queres dar. <span class="hint">Ou carrega em <b>Não trocar</b>.</span>`;
+          : `Estás a ver a carta de <b>${esc(nomeDe(pend.target.p))}</b>. Para ficares com ela, clica na carta <b>tua</b> que lhe queres dar. <span class="hint">Ou carrega em <b>Não trocar</b>.</span>`;
       }
     } else if (pend) {
       icon = '✨'; cls = 'power';
@@ -1363,12 +1447,12 @@ function renderPrompt() {
   } else if (s.phase === 'end' && s.matchOver) {
     icon = '👑'; cls = 'warn';
     const ch = s.champions || [];
-    const champs = ch.map((i) => esc(s.players[i].name)).join(' e ');
+    const champs = ch.map((i) => esc(nomeDe(i))).join(' e ');
     html = `<b>Fim do jogo!</b> ${ch.length > 1 ? 'Campeões' : 'Campeão'}: <b>${champs}</b>, com menos pontos ao fim de ${s.round === 1 ? '1 ronda' : s.round + ' rondas'}.` +
       (s.isHost ? ' Carrega em <b>Jogo novo</b> para recomeçar do zero.' : ' À espera do anfitrião.');
   } else if (s.phase === 'end') {
     icon = '🏆'; cls = 'warn';
-    const w = s.results ? s.results.winners.map((i) => esc(s.players[i].name)).join(' e ') : '';
+    const w = s.results ? s.results.winners.map((i) => esc(nomeDe(i))).join(' e ') : '';
     html = `<b>Fim da ronda!</b> Ganhou ${w}. Todas as cartas estão à mostra.` + (s.isHost ? ' Carrega em <b>Próxima ronda</b> para continuar.' : ' À espera do anfitrião.');
   }
   if (s.phase === 'play' && !(pend && pend.player !== s.turn)) html += timerBar();
@@ -1446,6 +1530,12 @@ function renderProgress() {
   if (!total || total > 20) { box.classList.add('hidden'); return; }
   box.classList.remove('hidden');
   box.innerHTML = '';
+  // Em torneio, antes das bolinhas vem "Partida 2/5"
+  if (S.tourney && !S.tourney.over) {
+    const t = el('span', 'tourney-chip', `🏆 ${S.tourney.no}/${S.tourney.target}`);
+    t.title = `Torneio: partida ${S.tourney.no} de ${S.tourney.target}`;
+    box.appendChild(t);
+  }
   for (let i = 1; i <= total; i++) {
     const d = el('span');
     if (i < S.round || (i === S.round && S.phase === 'end')) d.className = 'done';
@@ -1487,7 +1577,7 @@ function showResults() {
   const s = S;
   if (!s || s.phase !== 'end' || !s.results) return;
   const box = el('div');
-  const w = s.results.winners.map((i) => esc(s.players[i].name)).join(' e ');
+  const w = s.results.winners.map((i) => esc(nomeDe(i))).join(' e ');
   const iWon = s.results.winners.includes(s.me);
   box.appendChild(el('h2', '', iWon ? '🏆 Ganhaste a ronda!' : `🏆 Fim da ronda ${s.round}`));
   box.appendChild(el('p', 'lead', `Vencedor: <b>${w}</b> com ${Math.min(...s.results.scores)} pontos.`));
@@ -1569,6 +1659,166 @@ function caixaPremios(s) {
   return caixa;
 }
 
+// Tabela acumulada do torneio (só aparece quando o torneio está ligado)
+function caixaTorneio(s) {
+  const t = s.tourney;
+  if (!t || !t.rows.length) return null;
+  const caixa = el('div', 'tourney-box');
+  caixa.appendChild(el('div', 'panel-title',
+    t.over ? '🏆 Torneio terminado' : `🏆 Torneio — partida ${t.no} de ${t.target}`));
+  if (t.over) {
+    const quem = t.champions.join(' e ');
+    caixa.appendChild(el('p', 'lead', t.champions.length > 1
+      ? `${esc(quem)} ganharam o torneio.`
+      : `${esc(quem)} é o campeão do torneio.`));
+  }
+  const tab = el('table', 'results-table');
+  tab.innerHTML = '<tr><th>#</th><th>Jogador</th><th style="text-align:right">Partidas ganhas</th><th style="text-align:right">Pontos</th></tr>';
+  t.rows.forEach((r, k) => {
+    const tr = el('tr', k === 0 && t.over ? 'win' : '');
+    tr.innerHTML = `<td>${k + 1}º</td><td>${esc((r.avatar ? r.avatar + ' ' : '') + r.name)}${r.bot ? ' 🤖' : ''}</td>` +
+      `<td class="num">${r.wins}</td><td class="num">${r.pts}</td>`;
+    tab.appendChild(tr);
+  });
+  caixa.appendChild(tab);
+  if (!t.over) caixa.appendChild(el('small', 'set-hint', `Faltam ${t.target - t.no} partida(s). Carrega em revanche para jogar a seguinte.`));
+  return caixa;
+}
+
+/* ---------------- Imagem do fim da partida ----------------
+   Desenha um cartão num <canvas> com o pódio, a tabela e os prémios.
+   No telemóvel abre a partilha do sistema (WhatsApp, etc.); no PC descarrega. */
+function desenhaCartaoFinal(s) {
+  const L = 1080;                                    // largura fixa
+  const ordem = s.players.map((p, i) => ({ p, i })).sort((a, b) => a.p.total - b.p.total);
+  const premios = (s.awards || []).slice(0, 3);
+  // Altura à medida do conteúdo, para não ficar um vazio enorme em baixo
+  const A = 820 + ordem.length * 48 + (premios.length ? premios.length * 46 + 80 : 0) + 90;
+  const cv = document.createElement('canvas');
+  cv.width = L; cv.height = A;
+  const g = cv.getContext('2d');
+
+  // Fundo verde de mesa, com um brilho no meio
+  g.fillStyle = '#0d1512';
+  g.fillRect(0, 0, L, A);
+  const brilho = g.createRadialGradient(L / 2, 380, 60, L / 2, 380, 760);
+  brilho.addColorStop(0, '#1d4b38');
+  brilho.addColorStop(1, '#0d1512');
+  g.fillStyle = brilho;
+  g.fillRect(0, 0, L, A);
+
+  const centro = (txt, y, fonte, cor) => {
+    g.font = fonte; g.fillStyle = cor; g.textAlign = 'center';
+    g.fillText(txt, L / 2, y);
+  };
+
+  centro('♠ GRINGO ♥', 100, '700 50px Georgia, serif', '#e8b64c');
+  const data = new Date().toLocaleDateString('pt-PT', { day: '2-digit', month: 'long', year: 'numeric' });
+  centro(data, 146, '400 26px Inter, sans-serif', '#9fb3aa');
+
+  const champs = s.champions || [];
+  const nomes = champs.map((i) => nomeDe(i)).join(' e ');
+  centro(champs.length > 1 ? 'CAMPEÕES' : 'CAMPEÃO', 226, '800 32px Inter, sans-serif', '#9fb3aa');
+  centro(nomes.slice(0, 26), 292, '800 56px Inter, sans-serif', '#ffffff');
+  const rondas = s.round === 1 ? '1 ronda' : s.round + ' rondas';
+  centro(`${Math.min(...s.players.map((p) => p.total))} pontos em ${rondas}`, 340, '400 28px Inter, sans-serif', '#e8b64c');
+
+  // Pódio: 2º à esquerda, 1º ao meio, 3º à direita — centrado conforme quantos há
+  const lugares = placesByTotal(s.players);
+  // Com 3 ou mais: 2º à esquerda, 1º ao meio, 3º à direita. Com dois, 1º e 2º lado a lado.
+  const pod = (ordem.length >= 3 ? [ordem[1], ordem[0], ordem[2]] : [ordem[0], ordem[1]]).filter(Boolean);
+  const alturas = { 1: 215, 2: 160, 3: 118 };
+  const cores = { 1: '#e8b64c', 2: '#c6ccd2', 3: '#c78b52' };
+  const baseY = 730;
+  const larg = 230;
+  const gap = 40;
+  const total = pod.length * larg + (pod.length - 1) * gap;
+  const x0 = (L - total) / 2;
+  pod.forEach((entrada, k) => {
+    const lugar = Math.min(lugares[entrada.i], 3);
+    const h = alturas[lugar] || 110;
+    const x = x0 + k * (larg + gap);
+    g.fillStyle = cores[lugar] || '#6b7a74';
+    g.fillRect(x, baseY - h, larg, h);
+    g.fillStyle = '#0d1512';
+    g.font = '800 38px Inter, sans-serif';
+    g.textAlign = 'center';
+    g.fillText(lugar + 'º', x + larg / 2, baseY - h / 2 + 13);
+    g.fillStyle = '#ffffff';
+    g.font = '700 30px Inter, sans-serif';
+    g.fillText(entrada.p.name.slice(0, 12), x + larg / 2, baseY - h - 54);
+    g.fillStyle = '#9fb3aa';
+    g.font = '400 26px Inter, sans-serif';
+    g.fillText(entrada.p.total + ' pts', x + larg / 2, baseY - h - 22);
+    if (lugar === 1) { g.font = '44px serif'; g.fillText('👑', x + larg / 2, baseY - h - 94); }
+  });
+
+  // Tabela completa
+  let y = 800;
+  g.textAlign = 'left';
+  g.font = '700 28px Inter, sans-serif';
+  g.fillStyle = '#9fb3aa';
+  g.fillText('Classificação final', 70, y);
+  ordem.forEach((entrada) => {
+    y += 48;
+    const venceu = champs.includes(entrada.i);
+    g.fillStyle = venceu ? 'rgba(232,182,76,0.14)' : 'rgba(255,255,255,0.04)';
+    g.fillRect(60, y - 33, L - 120, 42);
+    g.fillStyle = venceu ? '#e8b64c' : '#ffffff';
+    g.font = '600 28px Inter, sans-serif';
+    g.textAlign = 'left';
+    g.fillText(`${lugares[entrada.i]}º  ${entrada.p.name.slice(0, 16)}${entrada.p.bot ? ' (bot)' : ''}`, 80, y);
+    g.textAlign = 'right';
+    g.fillText(String(entrada.p.total), L - 80, y);
+  });
+
+  // Prémios
+  if (premios.length) {
+    y += 70;
+    g.textAlign = 'left';
+    g.font = '700 28px Inter, sans-serif';
+    g.fillStyle = '#9fb3aa';
+    g.fillText('Prémios', 70, y);
+    premios.forEach((pr) => {
+      y += 46;
+      g.fillStyle = '#ffffff';
+      g.font = '500 25px Inter, sans-serif';
+      g.fillText(`${pr.icone}  ${pr.titulo}: ${pr.quem.join(' e ')}`.slice(0, 52), 80, y);
+    });
+  }
+
+  centro('gringo-online', A - 40, '400 22px Inter, sans-serif', '#6b7a74');
+  return cv;
+}
+
+function guardarImagemFinal(s) {
+  let cv;
+  try { cv = desenhaCartaoFinal(s); } catch (e) { toast('Não consegui criar a imagem.', 'error', '⚠️'); return; }
+  cv.toBlob((blob) => {
+    if (!blob) { toast('Não consegui criar a imagem.', 'error', '⚠️'); return; }
+    const nome = `gringo-${new Date().toISOString().slice(0, 10)}.png`;
+    const ficheiro = new File([blob], nome, { type: 'image/png' });
+    // No telemóvel: partilha do sistema. Se não der, descarrega o ficheiro.
+    if (navigator.canShare && navigator.canShare({ files: [ficheiro] })) {
+      navigator.share({ files: [ficheiro], title: 'Gringo', text: 'Resultado do Gringo!' })
+        .catch(() => descarrega(blob, nome));
+      return;
+    }
+    descarrega(blob, nome);
+  }, 'image/png');
+}
+function descarrega(blob, nome) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nome;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  toast('Imagem guardada nas transferências.', 'success', '📸');
+}
+
 function showMatchEnd() {
   const s = S;
   if (!s || !s.matchOver) return;
@@ -1577,7 +1827,7 @@ function showMatchEnd() {
   const iWon = champs.includes(s.me);
   const box = el('div');
   box.appendChild(el('h2', '', iWon ? (champs.length > 1 ? '👑 Ganhaste (empate)!' : '👑 És o campeão!') : '👑 Fim do jogo'));
-  const nomes = champs.map((i) => esc(s.players[i].name)).join(' e ');
+  const nomes = champs.map((i) => esc(nomeDe(i))).join(' e ');
   const verbo = champs.length > 1 ? 'ganharam' : 'ganhou';
   const rondas = s.round === 1 ? '1 ronda' : `${s.round} rondas`;
   box.appendChild(el('p', 'lead',
@@ -1613,13 +1863,17 @@ function showMatchEnd() {
   if (porRonda) box.appendChild(porRonda);
   const premios = caixaPremios(s);
   if (premios) box.appendChild(premios);
+  const torneio = caixaTorneio(s);
+  if (torneio) box.appendChild(torneio);
 
   const actions = el('div', 'modal-actions');
+  actions.appendChild(btn('📸 Guardar imagem', () => guardarImagemFinal(s), 'secondary'));
   actions.appendChild(btn('Fechar', closeModal));
   if (s.spectator) actions.appendChild(el('span', 'muted', 'À espera do anfitrião…'));
   else rematchButtons(actions, true);
   box.appendChild(actions);
   openModal(box, 'match');
+  limpaCacheRanking(); // há uma partida nova guardada: o ranking tem de ser lido outra vez
   Sound.play('end');
 }
 
@@ -1678,13 +1932,17 @@ function renderSpecBanner() {
 
 function rematchButtons(box, inModal) {
   const s = S;
+  // Em torneio a meio, a revanche é a partida seguinte da série
+  const emTorneio = s.tourney && !s.tourney.over;
+  const etiqueta = emTorneio ? `▶ Partida ${s.tourney.no + 1} de ${s.tourney.target}` : '🔁 Revanche';
   if (s.isHost) {
     const n = s.rematch.length;
     box.appendChild(btn('Voltar à sala', () => { if (inModal) closeModal(); act('newMatch'); }, 'secondary'));
-    box.appendChild(btn('🔁 Revanche' + (n ? ` · ${n} pedem` : ''), () => { if (inModal) closeModal(); act('rematch'); }, 'primary lg'));
+    box.appendChild(btn(etiqueta + (n ? ` · ${n} pedem` : ''), () => { if (inModal) closeModal(); act('rematch'); }, 'primary lg'));
   } else {
     const asked = s.rematch.includes(s.me);
-    box.appendChild(btn(asked ? '✓ Pediste revanche' : '🔁 Quero revanche', () => act('rematch'), 'primary', asked));
+    box.appendChild(btn(asked ? '✓ Já pediste' : (emTorneio ? '▶ Quero a partida seguinte' : '🔁 Quero revanche'),
+      () => act('rematch'), 'primary', asked));
   }
 }
 
@@ -1773,38 +2031,394 @@ setInterval(() => {
   });
 }, 250);
 
-/* Ranking entre amigos */
-async function showRanking() {
+/* ---------------- Perfil: avatar e código pessoal ---------------- */
+function showPerfil() {
+  const box = el('div');
+  box.appendChild(el('h2', '', '👤 O teu perfil'));
+  box.appendChild(el('p', 'lead', 'O avatar é o que os outros veem no teu lugar. O código pessoal serve para o ranking saber que és tu.'));
+
+  box.appendChild(el('div', 'panel-title', 'Avatar'));
+  const grelha = el('div', 'avatar-grid');
+  const atual = meuAvatar();
+  AVATARES.forEach((em) => {
+    const b = el('button', 'avatar-opt' + (em === atual ? ' on' : ''), em);
+    b.type = 'button';
+    b.onclick = () => {
+      setMeuAvatar(em);
+      Sound.play('click');
+      grelha.querySelectorAll('.avatar-opt').forEach((x) => x.classList.toggle('on', x.textContent === em));
+      if (S) render();
+    };
+    grelha.appendChild(b);
+  });
+  box.appendChild(grelha);
+
+  box.appendChild(el('div', 'panel-title', 'Código pessoal'));
+  box.appendChild(el('p', 'set-hint', 'Guarda-o. Se jogares noutro aparelho, mete lá este código para as partidas contarem todas para o mesmo jogador no ranking.'));
+  const linha = el('div', 'share-row');
+  const inp = el('input');
+  inp.value = meuPid();
+  inp.readOnly = true;
+  inp.onclick = () => inp.select();
+  linha.appendChild(inp);
+  linha.appendChild(btn('Copiar', () => {
+    if (!navigator.clipboard) return inp.select();
+    navigator.clipboard.writeText(meuPid()).then(
+      () => toast('Código copiado.', 'success', '📋'),
+      () => inp.select());
+  }, 'secondary'));
+  box.appendChild(linha);
+
+  box.appendChild(el('div', 'panel-title', 'Usar um código de outro aparelho'));
+  const linha2 = el('div', 'share-row');
+  const novo = el('input');
+  novo.placeholder = 'Cola aqui o código';
+  novo.maxLength = 32;
+  linha2.appendChild(novo);
+  linha2.appendChild(btn('Usar', () => {
+    const v = novo.value.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+    if (v.length < 8) { toast('Esse código não parece válido.', 'error', '⚠️'); return; }
+    LS.set(pidKey, v);
+    inp.value = v;
+    novo.value = '';
+    if (joined) act('setProfile', { pid: v, avatar: meuAvatar() });
+    toast('Pronto. A partir de agora as partidas contam para esse jogador.', 'success', '👤');
+  }, 'secondary'));
+  box.appendChild(linha2);
+
+  const acoes = el('div', 'modal-actions');
+  acoes.appendChild(btn('Fechar', closeModal, 'primary'));
+  box.appendChild(acoes);
+  openModal(box, 'perfil');
+}
+
+/* ---------------- Ranking e estatísticas ----------------
+   Três separadores: a tabela geral, o perfil de cada jogador e os
+   confrontos diretos entre dois jogadores. Os dados vêm do histórico
+   guardado no servidor (/api/ranking e /api/historico). */
+let rankCache = null;      // resposta de /api/ranking
+let histCache = null;      // resposta de /api/historico
+let rankTab = 'tabela';
+
+async function showRanking(tab) {
+  rankTab = tab || 'tabela';
   const box = el('div');
   box.appendChild(el('h2', '', '🏅 Ranking'));
-  box.appendChild(el('p', 'lead', 'A carregar…'));
+  const barra = el('div', 'tabs rank-tabs');
+  const corpo = el('div', 'rank-body');
+  [['tabela', 'Tabela'], ['perfis', 'Estatísticas'], ['duelos', 'Confrontos']].forEach(([k, label]) => {
+    const b = el('button', 'tab' + (rankTab === k ? ' active' : ''), label);
+    b.type = 'button';
+    b.onclick = () => {
+      rankTab = k;
+      barra.querySelectorAll('.tab').forEach((x, j) => x.classList.toggle('active', ['tabela', 'perfis', 'duelos'][j] === k));
+      pintaRank(corpo);
+    };
+    barra.appendChild(b);
+  });
+  box.appendChild(barra);
+  box.appendChild(corpo);
+  corpo.appendChild(el('p', 'lead', 'A carregar…'));
   openModal(box, 'ranking');
-  let d;
-  try { d = await (await fetch('/api/ranking')).json(); } catch (e) { box.lastChild.textContent = 'Não consegui carregar o ranking.'; return; }
-  box.lastChild.remove();
-  if (!d.table.length) {
-    box.appendChild(el('p', 'lead', 'Ainda não há partidas guardadas. Contam as partidas acabadas com 2 ou mais pessoas (os bots não contam).'));
-  } else {
-    const t = el('table', 'results-table');
-    t.innerHTML = '<tr><th>#</th><th>Jogador</th><th style="text-align:right">Jogos</th><th style="text-align:right">Vitórias</th><th style="text-align:right">%</th><th style="text-align:right">Pts/ronda</th></tr>';
-    d.table.forEach((r, k) => {
-      const tr = el('tr', k === 0 ? 'win' : '');
-      tr.innerHTML = `<td>${k + 1}</td><td>${esc(r.name)}</td><td class="num">${r.matches}</td><td class="num">${r.wins}</td><td class="num">${r.winPct}%</td><td class="num">${r.avgPerRound}</td>`;
-      t.appendChild(tr);
-    });
-    box.appendChild(t);
-    box.appendChild(el('div', 'panel-title', 'Últimas partidas'));
-    d.recent.forEach((m) => {
-      const w = m.winners.length ? m.winners.join(' e ') : 'ganhou um bot';
-      const pts = m.players.map((p) => `${esc(p.name)} ${p.total}`).join(' · ');
-      box.appendChild(el('div', 'log-item', `<span class="li">🏆</span><span>${new Date(m.t).toLocaleDateString('pt-PT')} · <b>${esc(w)}</b> (${m.rounds} ronda${m.rounds === 1 ? '' : 's'}) · ${pts}</span>`));
-    });
+
+  if (!rankCache) {
+    try { rankCache = await (await fetch('/api/ranking')).json(); }
+    catch (e) { corpo.innerHTML = ''; corpo.appendChild(el('p', 'lead', 'Não consegui carregar o ranking.')); return; }
   }
-  if (d.kind !== 'upstash') {
-    box.appendChild(el('p', 'set-hint', d.kind === 'file'
-      ? 'Guardado num ficheiro do servidor. No Render gratuito isto perde-se quando ele adormece: vê no LEIA-ME como ligar o Upstash (grátis).'
-      : 'Sem armazenamento permanente: o ranking perde-se quando o servidor reinicia.'));
-  }
+  pintaRank(corpo);
 }
-$('rankBtn').onclick = showRanking;
-$('landingRank').onclick = showRanking;
+
+// Sempre que se acaba uma partida, os dados guardados mudaram
+function limpaCacheRanking() { rankCache = null; histCache = null; }
+
+function pintaRank(corpo) {
+  corpo.innerHTML = '';
+  const d = rankCache;
+  if (!d || !d.table.length) {
+    corpo.appendChild(el('p', 'lead', 'Ainda não há partidas guardadas. Contam as partidas acabadas com 2 ou mais pessoas (os bots não contam).'));
+    avisoArmazenamento(corpo, d);
+    return;
+  }
+  if (rankTab === 'tabela') pintaTabelaGeral(corpo, d);
+  else if (rankTab === 'perfis') pintaPerfis(corpo, d);
+  else pintaDuelos(corpo, d);
+  avisoArmazenamento(corpo, d);
+}
+
+function avisoArmazenamento(corpo, d) {
+  if (!d || d.kind === 'upstash') return;
+  corpo.appendChild(el('p', 'set-hint', d.kind === 'file'
+    ? 'Guardado num ficheiro do servidor. No Render gratuito isto perde-se quando ele adormece: vê no LEIA-ME como ligar o Upstash (grátis).'
+    : 'Sem armazenamento permanente: o ranking perde-se quando o servidor reinicia.'));
+}
+
+const nomeCom = (r) => (r.avatar ? r.avatar + ' ' : '') + r.name;
+
+function pintaTabelaGeral(corpo, d) {
+  const t = el('table', 'results-table');
+  t.innerHTML = '<tr><th>#</th><th>Jogador</th><th style="text-align:right">Jogos</th><th style="text-align:right">Vitórias</th><th style="text-align:right">%</th><th style="text-align:right">Pts/ronda</th></tr>';
+  d.table.forEach((r, k) => {
+    const tr = el('tr', (k === 0 ? 'win ' : '') + 'clicavel');
+    tr.innerHTML = `<td>${k + 1}</td><td>${esc(nomeCom(r))}</td><td class="num">${r.matches}</td><td class="num">${r.wins}</td><td class="num">${r.winPct}%</td><td class="num">${r.avgPerRound}</td>`;
+    tr.title = 'Ver as estatísticas deste jogador';
+    tr.onclick = () => { rankTab = 'perfis'; perfilEscolhido = r.id; showRanking('perfis'); };
+    t.appendChild(tr);
+  });
+  corpo.appendChild(t);
+  corpo.appendChild(el('div', 'panel-title', 'Últimas partidas'));
+  d.recent.forEach((m) => {
+    const w = m.winners.length ? m.winners.join(' e ') : 'ganhou um bot';
+    const pts = m.players.map((p) => `${esc(p.name)} ${p.total}`).join(' · ');
+    corpo.appendChild(el('div', 'log-item', `<span class="li">🏆</span><span>${new Date(m.t).toLocaleDateString('pt-PT')} · <b>${esc(w)}</b> (${m.rounds} ronda${m.rounds === 1 ? '' : 's'}) · ${pts}</span>`));
+  });
+}
+
+/* --- Estatísticas de um jogador --- */
+let perfilEscolhido = null;
+function pintaPerfis(corpo, d) {
+  const escolha = el('div', 'rank-pick');
+  d.table.forEach((r) => {
+    const b = el('button', 'pill' + (perfilEscolhido === r.id ? ' on' : ''), nomeCom(r));
+    b.type = 'button';
+    b.onclick = () => { perfilEscolhido = r.id; pintaRank(corpo); };
+    escolha.appendChild(b);
+  });
+  corpo.appendChild(escolha);
+  const r = d.table.find((x) => x.id === perfilEscolhido) || d.table[0];
+  perfilEscolhido = r.id;
+
+  corpo.appendChild(el('h3', 'perfil-nome', esc(nomeCom(r))));
+  const grelha = el('div', 'stat-grid');
+  const cartao = (valor, rotulo, dica) => {
+    const c = el('div', 'stat-card');
+    c.appendChild(el('div', 'stat-val', String(valor)));
+    c.appendChild(el('div', 'stat-lbl', rotulo));
+    if (dica) c.title = dica;
+    grelha.appendChild(c);
+  };
+  cartao(r.matches, 'partidas');
+  cartao(r.wins, 'vitórias');
+  cartao(r.winPct + '%', 'taxa de vitória');
+  cartao(r.avgPerRound, 'pontos por ronda', 'Média de pontos que faz em cada ronda. Quanto menos, melhor.');
+  cartao(r.rounds, 'rondas jogadas');
+  cartao(r.roundWins, 'rondas ganhas');
+  cartao(r.best === null || r.best === undefined ? '—' : r.best, 'melhor ronda', 'Menos pontos que já fez numa ronda.');
+  cartao(r.gringos, 'gringos');
+  cartao(r.covers, 'coberturas certas');
+  cartao(r.fails, 'coberturas falhadas');
+  cartao(r.pairs, 'pares jogados');
+  cartao(r.powers, 'poderes usados');
+  corpo.appendChild(grelha);
+  if (!r.rounds) corpo.appendChild(el('p', 'set-hint', 'Algumas contas só aparecem nas partidas jogadas depois desta atualização.'));
+}
+
+/* --- Confrontos diretos entre dois jogadores --- */
+let duelo = { a: null, b: null };
+async function pintaDuelos(corpo, d) {
+  if (d.table.length < 2) {
+    corpo.appendChild(el('p', 'lead', 'São precisos pelo menos dois jogadores com partidas guardadas.'));
+    return;
+  }
+  if (!duelo.a) duelo.a = d.table[0].id;
+  if (!duelo.b || duelo.b === duelo.a) duelo.b = (d.table.find((x) => x.id !== duelo.a) || {}).id;
+
+  const linha = (lado, titulo) => {
+    corpo.appendChild(el('div', 'panel-title', titulo));
+    const caixa = el('div', 'rank-pick');
+    d.table.forEach((r) => {
+      const b = el('button', 'pill' + (duelo[lado] === r.id ? ' on' : ''), nomeCom(r));
+      b.type = 'button';
+      b.onclick = () => { duelo[lado] = r.id; pintaRank(corpo); };
+      caixa.appendChild(b);
+    });
+    corpo.appendChild(caixa);
+  };
+  linha('a', 'Jogador 1');
+  linha('b', 'Jogador 2');
+
+  if (duelo.a === duelo.b) { corpo.appendChild(el('p', 'lead', 'Escolhe dois jogadores diferentes.')); return; }
+
+  const alvo = el('div');
+  corpo.appendChild(alvo);
+  alvo.appendChild(el('p', 'lead', 'A carregar…'));
+  if (!histCache) {
+    try { histCache = await (await fetch('/api/historico')).json(); }
+    catch (e) { alvo.innerHTML = ''; alvo.appendChild(el('p', 'lead', 'Não consegui carregar o histórico.')); return; }
+  }
+  alvo.innerHTML = '';
+
+  const ra = d.table.find((x) => x.id === duelo.a);
+  const rb = d.table.find((x) => x.id === duelo.b);
+  const juntos = histCache.matches.filter((m) =>
+    m.players.some((p) => p.id === duelo.a) && m.players.some((p) => p.id === duelo.b));
+  if (!juntos.length) {
+    alvo.appendChild(el('p', 'lead', `${esc(ra.name)} e ${esc(rb.name)} ainda não jogaram nenhuma partida juntos.`));
+    return;
+  }
+  // Quem acabou à frente de quem, partida a partida
+  let va = 0, vb = 0, empates = 0, pa = 0, pb = 0;
+  juntos.forEach((m) => {
+    const ta = m.players.find((p) => p.id === duelo.a).total;
+    const tb = m.players.find((p) => p.id === duelo.b).total;
+    pa += ta; pb += tb;
+    if (ta < tb) va++; else if (tb < ta) vb++; else empates++;
+  });
+  const marcador = el('div', 'duelo');
+  marcador.appendChild(el('div', 'duelo-lado', `<b>${esc(nomeCom(ra))}</b><span class="duelo-n">${va}</span>`));
+  marcador.appendChild(el('div', 'duelo-meio', `${juntos.length} partida${juntos.length === 1 ? '' : 's'}<br><small>${empates} empate${empates === 1 ? '' : 's'}</small>`));
+  marcador.appendChild(el('div', 'duelo-lado', `<b>${esc(nomeCom(rb))}</b><span class="duelo-n">${vb}</span>`));
+  alvo.appendChild(marcador);
+  alvo.appendChild(el('p', 'set-hint',
+    `Conta quem acabou a partida à frente do outro, mesmo que nenhum dos dois a tenha ganho. ` +
+    `Pontos somados: ${esc(ra.name)} ${pa} · ${esc(rb.name)} ${pb}.`));
+
+  alvo.appendChild(el('div', 'panel-title', 'Partidas em comum'));
+  juntos.slice(-10).reverse().forEach((m) => {
+    const ta = m.players.find((p) => p.id === duelo.a).total;
+    const tb = m.players.find((p) => p.id === duelo.b).total;
+    const icone = ta < tb ? '🔵' : (tb < ta ? '🔴' : '⚪');
+    alvo.appendChild(el('div', 'log-item',
+      `<span class="li">${icone}</span><span>${new Date(m.t).toLocaleDateString('pt-PT')} · ${esc(ra.name)} <b>${ta}</b> — <b>${tb}</b> ${esc(rb.name)} (${m.rounds} ronda${m.rounds === 1 ? '' : 's'})</span>`));
+  });
+}
+
+// (sem argumentos: os onclick passam o evento do rato, que não é um separador)
+$('rankBtn').onclick = () => showRanking('tabela');
+$('landingRank').onclick = () => showRanking('tabela');
+$('perfilBtn').onclick = showPerfil;
+$('perfilBtn2').onclick = showPerfil;
+renderPerfilBtn();
+
+/* ============================================================
+   Tutorial guiado
+   Um balão que aponta para partes reais do ecrã, uma de cada vez.
+   Serve para quem nunca jogou perceber onde está cada coisa.
+   Os passos que falam da mesa só aparecem quando já se está numa sala.
+   ============================================================ */
+const Tutorial = (() => {
+  let passos = [];
+  let n = 0;
+  let caixa = null;
+  let buraco = null;
+  let fundo = null;
+  const vistoKey = 'gringo_tutorial_visto' + sfx;
+
+  // alvo: id do elemento a destacar (ou null para um balão no meio do ecrã)
+  const PASSOS_ENTRADA = [
+    { alvo: null, titulo: '👋 Bem-vindo ao Gringo', texto: 'Em menos de um minuto mostro-te onde fica cada coisa. O objetivo do jogo é simples: acabar com <b>menos pontos</b> do que os outros.' },
+    { alvo: 'perfilBtn', titulo: 'O teu avatar', texto: 'Aqui escolhes o bicho que te representa na mesa. É também onde está o teu código pessoal, que faz com que as tuas partidas contem sempre para ti no ranking.' },
+    { alvo: 'nameInput', titulo: 'O teu nome', texto: 'Escreve o nome que os outros vão ver. Podes mudá-lo quando quiseres.' },
+    { alvo: 'createBtn', titulo: 'Criar uma sala', texto: 'Cria uma sala e recebes um código de 4 letras. Mandas o código (ou o link) aos teus amigos e eles entram.' },
+    { alvo: 'codeInput', titulo: 'Entrar numa sala', texto: 'Se foi outra pessoa a criar, escreve aqui o código que ela te deu.' },
+    { alvo: 'landingRank', titulo: 'Ranking', texto: 'Aqui ficam guardadas todas as partidas: quem ganha mais, quem faz menos pontos por ronda e os confrontos diretos entre dois jogadores.' },
+    { alvo: null, titulo: 'Já está', texto: 'Cria uma sala e junta um bot para experimentares sozinho. Quando entrares, carrega outra vez em <b>Ver tutorial</b> para eu te mostrar a mesa.' },
+  ];
+
+  const PASSOS_MESA = [
+    { alvo: 'myHand', titulo: 'As tuas cartas', texto: 'Tens 4 cartas viradas para baixo. No início podes ver duas à tua escolha — <b>memoriza-as</b>, porque depois voltam a ficar tapadas. As outras duas só descobres a jogar.' },
+    { alvo: 'deck', titulo: 'O baralho', texto: 'Na tua vez tiras daqui uma carta. Só tu a vês. Depois decides: ficas com ela (trocando por uma das tuas) ou mandas-la para a mesa.' },
+    { alvo: 'discard', titulo: 'A mesa', texto: 'É aqui que as cartas jogadas ficam. Se sabes que tens uma carta igual à que está por cima, clica nela para a <b>cobrir</b>: ficas com menos uma carta. Se te enganares, levas uma carta de castigo.' },
+    { alvo: 'actions', titulo: 'Os botões', texto: 'Aparecem aqui conforme o que podes fazer: trocar, jogar na mesa, jogar um par, dizer gringo. O jogo só mostra o que é permitido naquele momento.' },
+    { alvo: 'scoreList', titulo: 'Classificação', texto: 'Os pontos vão-se somando ronda a ronda. Lembra-te: ganha quem tiver <b>menos</b>. Os reis vermelhos valem −3, são as melhores cartas do jogo.' },
+    { alvo: 'chatDot', titulo: 'Chat e atividade', texto: 'No separador <b>Atividade</b> vês tudo o que foi acontecendo. No <b>Chat</b> falas com os outros, com emojis e frases rápidas.' },
+    { alvo: 'micBtn', titulo: 'Falar por voz', texto: 'Carrega no microfone para falares com os outros. O 📷 liga a câmara. Usa auriculares para não haver eco.' },
+    { alvo: 'exitBtn', titulo: 'Sair', texto: 'Sais da sala e voltas ao ecrã inicial. Podes voltar a entrar com o mesmo código.' },
+    { alvo: null, titulo: 'Boa sorte!', texto: 'Se ficares com dúvidas nas regras das figuras (dama, valete e rei), carrega no <b>?</b> lá em cima.' },
+  ];
+
+  function monta() {
+    fundo = el('div', 'tut-fundo');
+    buraco = el('div', 'tut-buraco');
+    caixa = el('div', 'tut-caixa');
+    document.body.appendChild(fundo);
+    document.body.appendChild(buraco);
+    document.body.appendChild(caixa);
+    fundo.onclick = fim;
+  }
+
+  function fim() {
+    [fundo, buraco, caixa].forEach((x) => { if (x && x.parentNode) x.remove(); });
+    fundo = buraco = caixa = null;
+    passos = [];
+    LS.set(vistoKey, '1');
+    window.removeEventListener('resize', pinta);
+  }
+
+  function pinta() {
+    if (!caixa) return;
+    const p = passos[n];
+    if (!p) return fim();
+    const alvo = p.alvo ? $(p.alvo) : null;
+    const visivel = alvo && alvo.offsetParent !== null && alvo.getBoundingClientRect().width > 0;
+
+    // Recorte à volta do elemento destacado
+    if (visivel) {
+      const r = alvo.getBoundingClientRect();
+      const m = 8;
+      buraco.style.display = 'block';
+      buraco.style.left = (r.left - m) + 'px';
+      buraco.style.top = (r.top - m) + 'px';
+      buraco.style.width = (r.width + 2 * m) + 'px';
+      buraco.style.height = (r.height + 2 * m) + 'px';
+    } else {
+      buraco.style.display = 'none';
+    }
+
+    caixa.innerHTML = '';
+    caixa.appendChild(el('div', 'tut-passo', `${n + 1} de ${passos.length}`));
+    caixa.appendChild(el('h3', '', p.titulo));
+    caixa.appendChild(el('p', '', p.texto));
+    const linha = el('div', 'tut-botoes');
+    linha.appendChild(btn('Sair', fim, 'secondary'));
+    if (n > 0) linha.appendChild(btn('‹ Anterior', () => { n--; pinta(); }, 'secondary'));
+    linha.appendChild(btn(n === passos.length - 1 ? 'Acabar' : 'Seguinte ›', () => {
+      if (n === passos.length - 1) return fim();
+      n++;
+      pinta();
+    }, 'primary'));
+    caixa.appendChild(linha);
+
+    // Põe o balão por baixo do elemento; se não couber, por cima; senão ao meio
+    caixa.style.left = '0px';
+    caixa.style.top = '0px';
+    const cr = caixa.getBoundingClientRect();
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    if (visivel) {
+      const r = alvo.getBoundingClientRect();
+      let x = r.left + r.width / 2 - cr.width / 2;
+      let y = r.bottom + 18;
+      if (y + cr.height > H - 10) y = r.top - cr.height - 18;
+      if (y < 10) y = Math.max(10, (H - cr.height) / 2);
+      x = Math.max(10, Math.min(x, W - cr.width - 10));
+      caixa.style.left = x + 'px';
+      caixa.style.top = y + 'px';
+    } else {
+      caixa.style.left = Math.max(10, (W - cr.width) / 2) + 'px';
+      caixa.style.top = Math.max(10, (H - cr.height) / 2) + 'px';
+    }
+  }
+
+  // Arranca o tutorial certo para o sítio onde a pessoa está
+  function comeca() {
+    if (caixa) fim();
+    closeModal();
+    const naMesa = !!joined && S && S.phase !== 'lobby';
+    passos = naMesa ? PASSOS_MESA : PASSOS_ENTRADA;
+    n = 0;
+    monta();
+    window.addEventListener('resize', pinta);
+    pinta();
+  }
+
+  // Na primeira visita de sempre, aparece sozinho (uma vez só)
+  function talvezPrimeiraVez() {
+    if (LS.get(vistoKey) || params.get('sala')) return;
+    setTimeout(() => { if (!joined) comeca(); }, 700);
+  }
+
+  return { comeca, talvezPrimeiraVez };
+})();
+
+$('tutorialBtn').onclick = Tutorial.comeca;
+Tutorial.talvezPrimeiraVez();
