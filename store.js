@@ -138,28 +138,59 @@ async function addMatch(m) {
 }
 
 const keyOf = (n) => String(n).trim().toLowerCase();
+// Cada jogador é identificado pelo código pessoal; só se cai no nome quando não há código
+// (partidas antigas, de antes de isto existir).
+const idOf = (p) => (p && p.pid ? 'p:' + p.pid : 'n:' + keyOf(p && p.name));
 
 function ranking() {
   const by = new Map();
   for (const m of matches) {
+    // Quem ganhou esta partida, por código (ou por nome, nas partidas antigas)
+    const venceu = new Set(m.winnerIds && m.winnerIds.length
+      ? m.winnerIds
+      : m.players.filter((p) => m.winners.includes(p.name)).map(idOf));
     for (const p of m.players) {
-      const k = keyOf(p.name);
-      if (!by.has(k)) by.set(k, { name: p.name, matches: 0, wins: 0, rounds: 0, roundWins: 0, points: 0 });
+      const k = idOf(p);
+      if (!by.has(k)) {
+        by.set(k, {
+          id: k, name: p.name, avatar: p.avatar || '', matches: 0, wins: 0, rounds: 0, roundWins: 0, points: 0,
+          best: null, covers: 0, fails: 0, pairs: 0, powers: 0, gringos: 0,
+        });
+      }
       const r = by.get(k);
-      r.name = p.name; // fica o nome mais recente
+      r.name = p.name;                       // fica o nome mais recente
+      if (p.avatar) r.avatar = p.avatar;
       r.matches++;
       r.rounds += m.rounds;
       r.roundWins += p.roundWins || 0;
       r.points += p.total;
-      if (m.winners.some((w) => keyOf(w) === k)) r.wins++;
+      if (venceu.has(k)) r.wins++;
+      const st = p.st;
+      if (st) {
+        r.covers += st.covers || 0;
+        r.fails += st.fails || 0;
+        r.pairs += st.pairs || 0;
+        r.powers += st.powers || 0;
+        r.gringos += st.gringos || 0;
+        if (st.best !== null && st.best !== undefined && (r.best === null || st.best < r.best)) r.best = st.best;
+      }
     }
   }
   const table = [...by.values()].map((r) => ({
+    id: r.id,
     name: r.name,
+    avatar: r.avatar,
     matches: r.matches,
     wins: r.wins,
     winPct: r.matches ? Math.round((100 * r.wins) / r.matches) : 0,
     roundWins: r.roundWins,
+    rounds: r.rounds,
+    best: r.best,
+    covers: r.covers,
+    fails: r.fails,
+    pairs: r.pairs,
+    powers: r.powers,
+    gringos: r.gringos,
     avgPerRound: r.rounds ? Math.round((10 * r.points) / r.rounds) / 10 : 0,
   }));
   table.sort((a, b) => b.wins - a.wins || b.winPct - a.winPct || a.avgPerRound - b.avgPerRound || a.name.localeCompare(b.name));
@@ -171,4 +202,18 @@ function ranking() {
   };
 }
 
-module.exports = { kind, init, saveRoom, deleteRoom, flush, addMatch, ranking };
+// Lista das partidas guardadas, em versão leve: serve para a página de estatísticas
+// calcular os confrontos diretos entre dois jogadores no browser.
+function history() {
+  return matches.map((m) => ({
+    t: m.t,
+    rounds: m.rounds,
+    bots: m.bots || 0,
+    players: m.players.map((p) => ({ id: idOf(p), name: p.name, total: p.total })),
+    winners: m.winnerIds && m.winnerIds.length
+      ? m.winnerIds
+      : m.players.filter((p) => m.winners.includes(p.name)).map(idOf),
+  }));
+}
+
+module.exports = { kind, init, saveRoom, deleteRoom, flush, addMatch, ranking, history };

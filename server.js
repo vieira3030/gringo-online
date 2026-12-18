@@ -13,6 +13,8 @@ const server = http.createServer(app);
 const io = new Server(server);
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('/api/ranking', (req, res) => res.json(store.ranking()));
+// Histórico completo (leve), para a página de estatísticas calcular confrontos diretos
+app.get('/api/historico', (req, res) => res.json({ kind: store.kind, matches: store.history() }));
 
 const PORT = process.env.PORT || 3000;
 const MAX_PLAYERS = 6;
@@ -53,9 +55,16 @@ function makeCode() {
   return c;
 }
 
+// Avatares que os jogadores podem escolher (o servidor só aceita estes)
+const AVATARS = ['🦊', '🐼', '🐸', '🐧', '🦉', '🐙', '🦁', '🐯', '🐨', '🐮', '🐷', '🐵',
+  '🦄', '🐢', '🦖', '🐝', '🦋', '🐺', '🦈', '🐲', '👻', '👽', '🤠', '🥷'];
+const cleanAvatar = (v) => (AVATARS.includes(v) ? v : '');
+// O código pessoal identifica a pessoa no ranking, mesmo que escreva o nome de outra maneira
+const cleanPid = (v) => String(v || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+
 function makePlayer(token, socketId, name, extra) {
   return Object.assign({
-    token, socketId, name, connected: true, hand: [], peekIdx: [], ready: false, total: 0, roundWins: 0,
+    token, socketId, name, pid: '', avatar: '', connected: true, hand: [], peekIdx: [], ready: false, total: 0, roundWins: 0,
     graceUntil: 0, graceTimer: null, joinedAt: Date.now(), rtt: 0, rttAt: 0, qSeen: null,
     stats: { covers: 0, fails: 0, pairs: 0, powers: 0, gringos: 0, best: null, fastest: null },
   }, extra || {});
@@ -71,7 +80,9 @@ function newRoom(code) {
     // multiCover: pode-se cobrir a mesma carta mais do que uma vez
     // autoImmediate: quem fica sem cartas acaba logo a ronda (senão os outros jogam mais uma vez)
     // turnTimer: segundos por jogada (0 = sem limite)
-    options: { multiCover: false, autoImmediate: false, rounds: 5, turnTimer: 0, botLevel: 'normal' },
+    // tourney: 0 = sem torneio, senão 2..10 partidas seguidas com tabela acumulada
+    options: { multiCover: false, autoImmediate: false, rounds: 5, turnTimer: 0, botLevel: 'normal', tourney: 0 },
+    tourney: null,
     rematch: [], recorded: false,
     turnSeq: 0, armedSeq: -1, deadline: null, turnTimer: null, botKey: null, botTimer: null, botSnapKey: null,
     cleanupTimer: null,
@@ -250,6 +261,38 @@ function endRound(room) {
     event(room, 'match', `FIM DO JOGO após ${room.round === 1 ? '1 ronda' : room.round + ' rondas'}! ` +
       `${champs.length > 1 ? 'Campeões' : 'Campeão'}: ${champs.map((i) => pname(room, i)).join(' e ')}, com ${best} pontos.`);
     recordMatch(room);
+    updateTourney(room);
+  }
+}
+
+/* ---------------- Torneio: várias partidas seguidas ----------------
+   A tabela vai somando as partidas ganhas e os pontos de cada jogador.
+   Ganha o torneio quem tiver mais partidas ganhas; em caso de empate,
+   quem tiver menos pontos somados. */
+function updateTourney(room) {
+  const alvo = room.options.tourney;
+  if (!alvo || alvo < 2) { room.tourney = null; return; }
+  if (!room.tourney) room.tourney = { no: 1, target: alvo, rows: [], over: false, champions: [] };
+  const t = room.tourney;
+  t.target = alvo;
+  room.players.forEach((p, i) => {
+    let r = t.rows.find((x) => x.token === p.token);
+    if (!r) { r = { token: p.token, name: p.name, bot: !!p.bot, avatar: p.avatar || '', wins: 0, pts: 0, matches: 0 }; t.rows.push(r); }
+    r.name = p.name;
+    r.avatar = p.avatar || r.avatar;
+    r.matches++;
+    r.pts += p.total;
+    if ((room.champions || []).includes(i)) r.wins++;
+  });
+  t.rows.sort((a, b) => b.wins - a.wins || a.pts - b.pts || a.name.localeCompare(b.name));
+  if (t.no >= t.target) {
+    t.over = true;
+    const maisVitorias = Math.max(...t.rows.map((r) => r.wins));
+    const candidatos = t.rows.filter((r) => r.wins === maisVitorias);
+    const menosPontos = Math.min(...candidatos.map((r) => r.pts));
+    t.champions = candidatos.filter((r) => r.pts === menosPontos).map((r) => r.name);
+    event(room, 'match', `🏆 FIM DO TORNEIO de ${t.target} partidas! ` +
+      `${t.champions.length > 1 ? 'Campeões' : 'Campeão'}: ${t.champions.join(' e ')}.`);
   }
 }
 
@@ -297,14 +340,36 @@ function recordMatch(room) {
   store.addMatch({
     t: Date.now(),
     rounds: room.round,
-    players: humans.map((p) => ({ name: p.name, total: p.total, roundWins: p.roundWins || 0 })),
+    // pid = código pessoal; é por ele que o ranking agrupa (o nome escrito pode mudar)
+    players: humans.map((p) => ({
+      name: p.name,
+      pid: p.pid || '',
+      avatar: p.avatar || '',
+      total: p.total,
+      roundWins: p.roundWins || 0,
+      st: p.stats ? {
+        covers: p.stats.covers || 0, fails: p.stats.fails || 0, pairs: p.stats.pairs || 0,
+        powers: p.stats.powers || 0, gringos: p.stats.gringos || 0,
+        best: p.stats.best === null ? null : p.stats.best,
+      } : null,
+    })),
     winners: humans.filter((p) => p.total === best).map((p) => p.name),
+    // Vencedores também por código pessoal: se dois jogadores tiverem o mesmo nome,
+    // a vitória vai só para quem a ganhou.
+    winnerIds: humans.filter((p) => p.total === best)
+      .map((p) => (p.pid ? 'p:' + p.pid : 'n:' + p.name.trim().toLowerCase())),
     bots: room.players.length - humans.length,
   });
 }
 
 function resetMatch(room) {
   recordMatch(room);
+  // Torneio a decorrer: a revanche é a partida seguinte. Se o torneio já acabou,
+  // começa um novo (a tabela volta a zeros).
+  if (room.tourney) {
+    if (room.tourney.over) room.tourney = null;
+    else room.tourney.no++;
+  }
   room.players.forEach((pl) => {
     pl.total = 0; pl.roundWins = 0; pl.hand = []; pl.ready = false; pl.peekIdx = []; pl.mem = {};
     pl.stats = { covers: 0, fails: 0, pairs: 0, powers: 0, gringos: 0, best: null, fastest: null };
@@ -512,8 +577,9 @@ function snapshot(room) {
     results: room.results, fxId: room.fxId, fx: room.fx, covers: room.covers, chat: room.chat, chatId: room.chatId,
     matchOver: room.matchOver, champions: room.champions, options: room.options, rematch: room.rematch,
     recorded: room.recorded, turnSeq: room.turnSeq, history: room.history || [], awards: room.awards || [],
+    tourney: room.tourney || null,
     players: room.players.map((p) => ({
-      token: p.token, name: p.name, hand: p.hand, peekIdx: p.peekIdx, ready: p.ready, total: p.total,
+      token: p.token, name: p.name, pid: p.pid || '', avatar: p.avatar || '', hand: p.hand, peekIdx: p.peekIdx, ready: p.ready, total: p.total,
       roundWins: p.roundWins, bot: !!p.bot, level: p.level || null, mem: p.mem || {}, stats: p.stats || null,
     })),
   };
@@ -523,7 +589,8 @@ function snapshot(room) {
 function restoreRoom(s) {
   if (!s || !s.code || rooms.has(s.code)) return;
   const room = Object.assign(newRoom(s.code), s);
-  room.options = Object.assign({ multiCover: false, autoImmediate: false, rounds: 5, turnTimer: 0, botLevel: 'normal' }, s.options);
+  room.options = Object.assign({ multiCover: false, autoImmediate: false, rounds: 5, turnTimer: 0, botLevel: 'normal', tourney: 0 }, s.options);
+  room.tourney = s.tourney || null;
   room.spectators = [];
   room.players = (s.players || []).map((p) => makePlayer(p.token, null, p.name, Object.assign({}, p, {
     connected: !!p.bot, socketId: null,
@@ -610,7 +677,7 @@ function seatWaitingSpectators(room) {
     if (room.players.length >= MAX_PLAYERS) return;
     const i = room.spectators.indexOf(sp);
     if (i >= 0) room.spectators.splice(i, 1);
-    const p = makePlayer(sp.token, sp.socketId, sp.name, { total: media });
+    const p = makePlayer(sp.token, sp.socketId, sp.name, { total: media, pid: sp.pid || '', avatar: sp.avatar || '' });
     room.players.push(p);
     if (!room.hostToken) room.hostToken = p.token;
     event(room, 'join', media
@@ -676,11 +743,12 @@ function view(room, me, viewerToken) {
     pending: pend ? { type: pend.type, player: pend.player, stage: pend.stage, target: pend.target } : null,
     turnLeftMs: room.deadline && room.phase === 'play' ? Math.max(0, room.deadline - now) : null,
     fx: room.fx,
-    spectators: room.spectators.filter((x) => x.connected).map((x) => ({ name: x.name, wants: !!x.wants })),
+    spectators: room.spectators.filter((x) => x.connected).map((x) => ({ name: x.name, avatar: x.avatar || '', wants: !!x.wants })),
     iWant: me < 0 && room.spectators.some((x) => x.token === viewerToken && x.wants),
     rematch: room.rematch.map((t) => room.players.findIndex((p) => p.token === t)).filter((i) => i >= 0),
     players: room.players.map((p, i) => ({
       name: p.name,
+      avatar: p.avatar || '',
       bot: !!p.bot,
       level: p.level || null,
       connected: p.connected,
@@ -711,6 +779,13 @@ function view(room, me, viewerToken) {
     log: room.log.slice(-30),
     chat: room.chat.slice(-60).map((m) => ({ i: m.i, name: m.name, text: m.text, t: m.t, mine: m.tok === viewerToken })),
     matchOver: room.matchOver,
+    tourney: room.tourney ? {
+      no: room.tourney.no,
+      target: room.tourney.target,
+      over: !!room.tourney.over,
+      champions: room.tourney.champions || [],
+      rows: room.tourney.rows.map((r) => ({ name: r.name, avatar: r.avatar || '', bot: !!r.bot, wins: r.wins, pts: r.pts, matches: r.matches })),
+    } : null,
     champions: room.champions || null,
     history: room.history || [],
     awards: room.awards || [],
@@ -996,10 +1071,24 @@ function handleAction(room, idx, a, err) {
       }
       break;
     }
+    // Trocar de avatar (ou gravar o código pessoal) sem ter de sair e voltar a entrar
+    case 'setProfile': {
+      const av = cleanAvatar(a.avatar);
+      const pi = cleanPid(a.pid);
+      if (av) p.avatar = av;
+      if (pi) p.pid = pi;
+      break;
+    }
     case 'setOption': {
       if (!isHost || (room.phase !== 'lobby' && room.phase !== 'end')) return;
-      if (!['multiCover', 'autoImmediate', 'rounds', 'turnTimer', 'botLevel'].includes(a.key)) return;
-      if (a.key === 'rounds') {
+      if (!['multiCover', 'autoImmediate', 'rounds', 'turnTimer', 'botLevel', 'tourney'].includes(a.key)) return;
+      if (a.key === 'tourney') {
+        const n = Math.round(Number(a.value));
+        if (!Number.isFinite(n) || n < 0 || n > 10 || n === 1) return err('O torneio tem de ser entre 2 e 10 partidas (ou desligado).');
+        room.options.tourney = n;
+        if (!n) room.tourney = null;                       // desligado: a tabela desaparece
+        else if (room.tourney) room.tourney.target = n;    // já a decorrer: só muda o alvo
+      } else if (a.key === 'rounds') {
         const n = Math.round(Number(a.value));
         if (!Number.isFinite(n) || n < 0 || n > 20) return err('As rondas têm de ser entre 1 e 20 (ou sem limite).');
         room.options.rounds = n;
@@ -1020,6 +1109,7 @@ function handleAction(room, idx, a, err) {
         rounds: room.options.rounds === 0 ? 'jogo sem limite de rondas' : `o jogo tem ${room.options.rounds} ronda(s)`,
         turnTimer: room.options.turnTimer ? `cada jogada tem ${room.options.turnTimer} segundos` : 'sem limite de tempo por jogada',
         botLevel: `os bots passam a jogar no nível ${{ facil: 'fácil', normal: 'normal', dificil: 'difícil' }[room.options.botLevel]}`,
+        tourney: room.options.tourney ? `torneio de ${room.options.tourney} partidas` : 'torneio desligado (cada partida conta por si)',
       }[a.key];
       event(room, 'info', `Regra alterada: ${txt}.`, [], idx);
       break;
@@ -1127,12 +1217,16 @@ io.on('connection', (socket) => {
       old.emit('kicked');
     };
 
+    const pid = cleanPid(data.pid);
+    const avatar = cleanAvatar(data.avatar);
     const tok = data.token;
     let p = tok && room.players.find((x) => x.token === tok);
     let sp = !p && tok ? room.spectators.find((x) => x.token === tok) : null;
     let asSpectator = false;
     if (p) {
       if (p.connected) kickOld(p.socketId);
+      p.pid = pid || p.pid;
+      p.avatar = avatar || p.avatar;
       p.socketId = socket.id;
       p.voice = false;
       p.muted = false;
@@ -1147,15 +1241,17 @@ io.on('connection', (socket) => {
       sp.socketId = socket.id;
       sp.connected = true;
       sp.name = name;
+      sp.pid = pid || sp.pid;
+      sp.avatar = avatar || sp.avatar;
       asSpectator = true;
     } else if (room.phase !== 'lobby' || room.players.length >= MAX_PLAYERS) {
       // Chegou tarde ou a sala está cheia: entra como espetador
-      sp = { token: crypto.randomUUID(), socketId: socket.id, name, connected: true };
+      sp = { token: crypto.randomUUID(), socketId: socket.id, name, pid, avatar, connected: true };
       room.spectators.push(sp);
       asSpectator = true;
       event(room, 'join', `${name} está a ver o jogo.`);
     } else {
-      p = makePlayer(crypto.randomUUID(), socket.id, name);
+      p = makePlayer(crypto.randomUUID(), socket.id, name, { pid, avatar });
       room.players.push(p);
       if (!room.hostToken) room.hostToken = p.token;
       event(room, 'join', `${p.name} entrou na sala.`);
@@ -1205,7 +1301,7 @@ io.on('connection', (socket) => {
       if (room.phase !== 'lobby') return err('Só podes sentar-te na sala de espera.');
       if (room.players.length >= MAX_PLAYERS) return err('A sala está cheia.');
       room.spectators.splice(si, 1);
-      const p = makePlayer(sp.token, sp.socketId, sp.name);
+      const p = makePlayer(sp.token, sp.socketId, sp.name, { pid: sp.pid || '', avatar: sp.avatar || '' });
       room.players.push(p);
       if (!room.hostToken) room.hostToken = p.token;
       event(room, 'join', `${p.name} sentou-se à mesa.`);

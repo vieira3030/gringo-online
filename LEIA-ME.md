@@ -158,3 +158,52 @@ Na sala de espera escolhe-se **🙂 Fácil**, **😐 Normal** ou **😈 Difícil
 
 - **Botão de sair** (🚪 no canto superior direito): volta ao ecrã inicial. Pede confirmação e avisa se estás a meio de uma ronda. As tuas cartas voltam ao baralho e os outros continuam a jogar; podes voltar a entrar com o código da sala.
 - **Os bots já não deitam fora os reis vermelhos.** Antes cobriam a mesa com um K♥ ou K♦ como se fosse um rei qualquer, quando na verdade vale −3 e é a melhor carta do jogo.
+
+## Novidades (18 dez 2026)
+
+### Microfone ao sair da sala (correção)
+
+Ao carregar em 🚪 o microfone continuava ligado: o indicador do browser ficava aceso e os outros continuavam a ver-te na voz. A razão era pequena e difícil de ver — o `Voice` do `voice.js` é declarado com `const`, por isso **não** existe em `window.Voice`, e o teste `if (window.Voice && ...)` nunca era verdade. Agora a voz é desligada antes de se sair da sala (os outros recebem o aviso a tempo) e o microfone e a câmara são mesmo parados. Ao voltar a entrar, a voz fica desligada até se carregar outra vez no 🎙️.
+
+### Perfil: avatar e código pessoal
+
+- **Avatar** à escolha entre 24 bichos, no botão ao lado do nome (ou no 👤 dentro do jogo). Aparece no lugar de cada jogador, na classificação, no chat e no pódio.
+- **Código pessoal:** cada browser gera um código que vai com cada entrada na sala. É por ele que o ranking sabe que és tu, mesmo que escrevas o nome de outra maneira — e impede que outra pessoa fique com os teus pontos só por escrever o teu nome. No 👤 podes copiá-lo e colá-lo noutro aparelho para as partidas contarem todas para o mesmo jogador.
+- As partidas antigas, de antes disto, continuam a contar pelo nome.
+
+### Modo torneio
+
+Na sala de espera, em **Torneio**, escolhe-se 3, 5, 7 ou 10 partidas (ou desligado). A partir daí:
+
+- O topo mostra 🏆 **2/5** — em que partida vai a série.
+- No fim de cada partida aparece a **tabela acumulada**: partidas ganhas e pontos somados de cada um.
+- O botão de revanche passa a chamar-se **Partida 3 de 5**.
+- No fim sai o **campeão do torneio**: ganha quem vencer mais partidas; em caso de empate, quem tiver menos pontos somados. A revanche seguinte começa um torneio novo.
+
+O torneio sobrevive a reinícios do servidor, como o resto da sala.
+
+### Ranking com estatísticas e confrontos
+
+O 🏅 passou a ter três separadores:
+
+- **Tabela** — como antes, agora clicável para ir ao perfil de cada jogador.
+- **Estatísticas** — partidas, vitórias, taxa de vitória, pontos por ronda, rondas jogadas e ganhas, melhor ronda de sempre, gringos, coberturas certas e falhadas, pares e poderes usados.
+- **Confrontos** — escolhem-se dois jogadores e vê-se quem acabou à frente de quem, partida a partida, com o histórico das últimas dez.
+
+Algumas destas contas só existem para as partidas jogadas a partir desta versão.
+
+### Imagem do fim da partida
+
+No fim do jogo há um botão **📸 Guardar imagem**: gera um cartão com o pódio, a classificação completa e os prémios. No telemóvel abre a partilha do sistema (manda-se direto para o grupo do WhatsApp); no computador descarrega o ficheiro.
+
+### Tutorial guiado
+
+Na primeira visita aparece sozinho e aponta para as partes do ecrã, uma de cada vez. Dentro do jogo mostra a mesa: as tuas cartas, o baralho, a mesa, os botões, a classificação, o chat e a voz. Pode ser repetido a qualquer momento em **🎓 Ver tutorial** (ecrã inicial) ou no **?** das regras.
+
+### Som
+
+Já existia desde a versão anterior e continua igual: cartas, coberturas, poderes, gringo, fim de jogo e aviso de vez, com o 🔊 a ligar e desligar.
+
+### Correção de fundo
+
+Vários sítios do ecrã liam o nome de um jogador pelo lugar que ocupava sem verificar se ele ainda estava na mesa. Com o botão de sair isso começou a dar erros de JavaScript a meio de um desenho. Passou tudo a usar uma função que devolve vazio quando o lugar já não existe.
