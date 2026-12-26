@@ -59,6 +59,13 @@ function makeCode() {
 const AVATARS = ['🦊', '🐼', '🐸', '🐧', '🦉', '🐙', '🦁', '🐯', '🐨', '🐮', '🐷', '🐵',
   '🦄', '🐢', '🦖', '🐝', '🦋', '🐺', '🦈', '🐲', '👻', '👽', '🤠', '🥷'];
 const cleanAvatar = (v) => (AVATARS.includes(v) ? v : '');
+// Nome do jogador: sem caracteres de HTML nem de controlo, no máximo 16 letras
+const cleanName = (v) => String(v || '')
+  .replace(/[<>&"'`\\]/g, '')
+  // eslint-disable-next-line no-control-regex
+  .replace(/[\u0000-\u001f\u007f]/g, '')
+  .trim()
+  .slice(0, 16);
 // O código pessoal identifica a pessoa no ranking, mesmo que escreva o nome de outra maneira
 const cleanPid = (v) => String(v || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
 
@@ -408,6 +415,21 @@ function penalize(room, idx) {
 const coverClosed = (room) => !room.options.multiCover && room.covers >= 1;
 
 // Cartas de outros jogadores que se podem escolher com o Valete ou o Rei
+/* Travão de ritmo (balde de fichas): cada ligação tem 15 fichas e ganha 10 por
+   segundo. Cada ação gasta uma. Jogar normalmente nunca esgota o balde. */
+const RATE_MAX = 15;
+const RATE_POR_SEG = 10;
+function rateOk(socket) {
+  const agora = Date.now();
+  const d = socket.data;
+  if (d.fichas === undefined) { d.fichas = RATE_MAX; d.fichasT = agora; }
+  d.fichas = Math.min(RATE_MAX, d.fichas + ((agora - d.fichasT) * RATE_POR_SEG) / 1000);
+  d.fichasT = agora;
+  if (d.fichas < 1) return false;
+  d.fichas -= 1;
+  return true;
+}
+
 function validTarget(room, idx, tp, ts) {
   if (!Number.isInteger(tp) || !Number.isInteger(ts)) return false;
   if (tp === idx || tp === room.gringoBy) return false;
@@ -1189,7 +1211,10 @@ io.on('connection', (socket) => {
   socket.on('join', (data, cb) => {
     cb = typeof cb === 'function' ? cb : () => {};
     data = data || {};
-    const name = String(data.name || '').trim().slice(0, 16);
+    // O cliente já escapa tudo o que desenha, mas o nome vai parar a dezenas de
+    // sítios (chat, atividade, avisos, imagem final); tirar aqui os caracteres de
+    // HTML evita que um descuido futuro num innerHTML se transforme num problema.
+    const name = cleanName(data.name);
     if (!name) return cb({ error: 'Escreve o teu nome.' });
     let code = String(data.code || '').trim().toUpperCase();
     let room;
@@ -1271,6 +1296,10 @@ io.on('connection', (socket) => {
   };
 
   socket.on('action', (a) => {
+    // Travão de ritmo por ligação: um cliente estragado (ou mal-intencionado) não
+    // consegue inundar o servidor. Dá para umas 15 jogadas por segundo em rajada,
+    // muito acima do que qualquer pessoa carrega, e repõe-se sozinho.
+    if (!rateOk(socket)) return;
     const room = rooms.get(socket.data.code);
     if (!room || !a || typeof a !== 'object') return;
     const err = (m) => socket.emit('toast', { kind: 'error', text: m });

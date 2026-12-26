@@ -207,3 +207,39 @@ Já existia desde a versão anterior e continua igual: cartas, coberturas, poder
 ### Correção de fundo
 
 Vários sítios do ecrã liam o nome de um jogador pelo lugar que ocupava sem verificar se ele ainda estava na mesa. Com o botão de sair isso começou a dar erros de JavaScript a meio de um desenho. Passou tudo a usar uma função que devolve vazio quando o lugar já não existe.
+
+## Revisão de interface e reforço do servidor (26 dez 2026)
+
+### Os primeiros segundos, com o Render a acordar
+
+Antes, quem chegava a um servidor adormecido escrevia o nome, carregava em "Criar sala nova" e durante quase um minuto não acontecia **nada**: nem o botão mudava, nem aparecia qualquer mensagem. A bolinha da ligação ainda piorava a situação, porque dizia `Ligado` desde o início — estava escrito à mão no HTML, antes de haver ligação nenhuma. Pela frente, aquilo parecia avariado.
+
+Agora:
+
+- A bolinha começa amarela em **A ligar…** e só passa a verde quando o socket liga mesmo. Fica amarela outra vez sempre que a ligação se perde.
+- Ao carregar em criar ou entrar, o botão passa a **A entrar…** e desativa-se, para não haver segundos cliques.
+- Ao fim de 3,5 segundos sem resposta aparece uma caixa a explicar que o servidor adormece quando ninguém joga e que a primeira entrada pode demorar até um minuto, com uma barra a andar. Quem entra num servidor já acordado nunca chega a ver isto.
+- Ao fim de 75 segundos o jogo desiste e diz para tentar outra vez, em vez de ficar eternamente à espera.
+
+### Mesa compacta no telemóvel
+
+Com 6 jogadores num ecrã de telemóvel, os cinco painéis dos adversários ocupavam o ecrã inteiro: a mesa espreitava na margem de baixo e a **própria mão ficava completamente fora de vista**, obrigando a arrastar a página para cima e para baixo a cada jogada. Cinco mãos tapadas, que não dizem nada a ninguém, estavam a ocupar mais espaço do que tudo o que interessa.
+
+A partir de 4 jogadores, e só até 700 px de largura, os adversários passam a painéis pequenos em duas colunas: avatar e nome numa linha, cartas reduzidas por baixo. Só ficam as etiquetas que mudam o jogo (gringo, poder, a religar, desligado); a vez continua a ver-se pela moldura verde, que é bem mais visível do que a etiqueta. As cartas ficam pequenas mas mantêm uma área de toque de dedo à volta, para continuar a dar para cobrir e para apontar com o Valete e o Rei. No computador, e com 2 ou 3 jogadores, fica tudo como estava.
+
+Dois ajustes a acompanhar:
+
+- **Os avisos deixaram de tapar a barra de cima.** A posição deles era fixa em 56 px, mas no telemóvel a barra dobra em duas linhas. Agora a altura real é medida e os avisos ficam sempre por baixo.
+- **Deixou de haver aviso a repetir o anúncio.** Cada jogada importante mostrava o cartaz grande *e* um aviso pequeno a dizer o mesmo, que no telemóvel calhava mesmo por cima do cartaz. Em ecrãs estreitos fica só o cartaz.
+
+### Sala de espera
+
+- **O botão principal deixou de ser um botão morto.** Sozinho na sala, dizia "À espera de mais jogadores (ou junta um bot)…" e não fazia nada; quem queria experimentar tinha de descobrir o botão secundário lá em cima. Agora diz **"🤖 Juntar um bot e começar"** e faz as duas coisas. Com duas ou mais pessoas, volta a ser "Começar jogo".
+- **As regras da sala começam recolhidas**, com um resumo numa linha ("5 rondas · bots normal"). Abertas, as cinco definições com explicação faziam a página crescer até quase quatro ecrãs de telemóvel e empurravam o botão de começar para fora de vista. Quem abrir o painel fica com ele aberto nas salas seguintes.
+
+### Reforço do servidor
+
+A revisão de segurança não encontrou fuga de cartas nem jogadas aceites à confiança: o `view()` filtra a mão carta a carta, o lugar do jogador vem do token da ligação e não de um número enviado pelo browser, e a igualdade das cartas a cobrir e a emparelhar é verificada no servidor. Ficaram dois reforços de precaução:
+
+- **O nome é limpo à entrada.** O cliente já escapava tudo o que desenha, mas o nome passa por dezenas de sítios; agora os caracteres de HTML são retirados logo no servidor, para que um descuido futuro não se transforme num problema. Acentos e emojis continuam a passar intactos.
+- **Travão de ritmo por ligação.** Cada ligação tem 15 fichas e ganha 10 por segundo; cada ação gasta uma. Jogar depressa à mão nunca lá chega perto, mas um cliente estragado deixa de poder inundar o servidor.
