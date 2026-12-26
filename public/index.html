@@ -38,6 +38,11 @@
       <button id="joinBtn" class="btn secondary">Entrar</button>
     </div>
     <div id="joinError" class="form-error"></div>
+    <!-- Aviso de arranque: no Render gratuito o servidor adormece e demora a acordar -->
+    <div id="wakeBox" class="wake hidden">
+      <div class="wake-bar"><i></i></div>
+      <div id="wakeText"></div>
+    </div>
     <button id="resumeBtn" class="btn secondary hidden"></button>
     <button class="link-btn" data-open-rules>Como se joga?</button>
     <button class="link-btn" id="tutorialBtn">🎓 Ver tutorial</button>
@@ -48,7 +53,7 @@
 
 <!-- ========== JOGO ========== -->
 <div id="app" class="hidden">
-  <header class="topbar">
+  <header class="topbar" id="topbar">
     <div class="brand"><span class="brand-logo">♠</span>Gringo</div>
     <div class="room-chip">
       <span class="muted">Sala</span> <b id="roomCode">----</b>
@@ -57,7 +62,8 @@
     <div class="spacer"></div>
     <div id="roundInfo" class="round-info"></div>
     <div id="matchProgress" class="match-progress hidden"></div>
-    <div id="conn" class="conn ok" title="Ligado ao servidor"><i></i><span>Ligado</span></div>
+    <!-- Começa em "a ligar": só passa a "Ligado" quando o socket ligar mesmo -->
+    <div id="conn" class="conn wait" title="A ligar ao servidor"><i></i><span>A ligar…</span></div>
     <button id="micBtn" class="icon-btn mic-btn" title="Ativar voz">🎙️</button>
     <button id="camBtn" class="icon-btn cam-btn hidden" title="Ligar câmara">📷</button>
     <button id="micOffBtn" class="icon-btn mic-off hidden" title="Sair da voz">✕</button>

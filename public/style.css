@@ -94,6 +94,8 @@ input:focus { border-color: var(--gold); }
 .conn { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .conn i { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
 .conn.bad i { background: var(--red); box-shadow: 0 0 8px var(--red); animation: blink 1s infinite; }
+/* Amarelo enquanto se tenta chegar ao servidor (no Render gratuito ele adormece) */
+.conn.wait i { background: var(--gold); box-shadow: 0 0 8px var(--gold); animation: blink 1s infinite; }
 @keyframes blink { 50% { opacity: .3; } }
 
 /* ---------- Layout ---------- */
@@ -561,7 +563,8 @@ input:focus { border-color: var(--gold); }
   .my-seat { padding: 10px; }
   .prompt { padding: 10px 12px; font-size: 14px; }
   .actions .btn { flex: 1 1 140px; padding: 12px 10px; font-size: 14px; white-space: normal; }
-  .toasts { top: 56px; bottom: auto; right: 8px; left: 8px; width: auto; gap: 5px; }
+  /* --topbar-h é medido no app.js: a barra de cima muda de altura conforme o ecrã */
+  .toasts { top: calc(var(--topbar-h, 56px) + 8px); bottom: auto; right: 8px; left: 8px; width: auto; gap: 5px; }
   .toast { padding: 8px 11px; font-size: 13px; border-radius: 10px; }
   .toast .ti { font-size: 15px; }
   .modal-card { padding: 18px; }
@@ -744,3 +747,70 @@ input:focus { border-color: var(--gold); }
   .stat-grid { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
   .duelo-n { font-size: 26px; }
 }
+
+/* ---------- Aviso de arranque do servidor (ecrã inicial) ---------- */
+.wake {
+  margin-top: 12px; padding: 12px 14px; border-radius: 12px;
+  background: rgba(232,182,76,.10); border: 1px solid rgba(232,182,76,.35);
+  font-size: 13px; line-height: 1.5; color: var(--text);
+}
+.wake b { color: var(--gold); }
+/* Barra indeterminada: mostra que está a acontecer alguma coisa, sem fingir percentagens */
+.wake-bar { height: 4px; border-radius: 99px; background: rgba(255,255,255,.08); overflow: hidden; margin-bottom: 10px; }
+.wake-bar i { display: block; height: 100%; width: 35%; border-radius: 99px; background: var(--gold); animation: wakeSlide 1.4s ease-in-out infinite; }
+@keyframes wakeSlide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+.btn:disabled { opacity: .55; cursor: default; }
+
+/* ---------- Telemóvel: mesa compacta com 4 ou mais jogadores ----------
+   Sem isto, cinco painéis de adversários ocupavam o ecrã todo e tanto a mesa
+   como a nossa própria mão ficavam abaixo da dobra, obrigando a andar a
+   arrastar a página durante a ronda. Aqui cada adversário passa a uma linha:
+   avatar e nome à esquerda, cartas pequenas à direita. */
+@media (max-width: 700px) {
+  .opponents.compacta { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .opponents.compacta .seat { padding: 6px; }
+  /* Tudo numa linha só: nada de quebras, o nome corta-se com reticências */
+  .opponents.compacta .seat-head { margin: 0; gap: 6px; flex-wrap: nowrap; align-items: center; }
+  .opponents.compacta .seat-info { min-width: 0; flex: 1 1 auto; }
+  .opponents.compacta .seat-head .avatar { width: 22px; height: 22px; font-size: 10px; }
+  .opponents.compacta .seat-head .avatar.emoji { font-size: 13px; }
+  .opponents.compacta .seat-head .avatar.has-cam { width: 36px; height: 27px; }
+  .opponents.compacta .seat-name { font-size: 12px; flex-wrap: nowrap; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .opponents.compacta .seat-sub { font-size: 10px; white-space: nowrap; }
+  .opponents.compacta .mini-btn { width: 18px; height: 18px; font-size: 10px; padding: 0; }
+  .opponents.compacta .badges { width: auto; flex: none; gap: 3px; flex-wrap: nowrap; }
+  .opponents.compacta .badge { font-size: 8px; padding: 2px 4px; letter-spacing: .3px; }
+  /* Só ficam as etiquetas que mudam o jogo: gringo, a religar, desligado e poder.
+     As fixas (bot, nível, anfitrião) não cabem, e a vez já se vê pela moldura verde. */
+  .opponents.compacta .badge { display: none; }
+  .opponents.compacta .badge.red, .opponents.compacta .badge.purple { display: inline-block; }
+  .opponents.compacta:not(.a-jogar) .badge.green { display: inline-block; }
+  .opponents.compacta .seat .hand { display: flex; flex: none; gap: 3px; }
+  .opponents.compacta .seat .card { --w: 28px; width: 28px; height: 40px; min-height: 0; }
+  .opponents.compacta .seat .card .corner .cr { font-size: 9px; }
+  .opponents.compacta .seat .card .corner .cs { font-size: 7px; }
+  .opponents.compacta .seat .card .face { inset: 26% 16%; font-size: 10px; }
+  .opponents.compacta .seat .card .val { top: -5px; right: -5px; min-width: 15px; height: 15px; font-size: 8px; }
+  /* Cartas pequenas, mas com área de toque de dedo à volta */
+  .opponents.compacta .seat .card.clickable::after { content: ''; position: absolute; inset: -8px; border-radius: 10px; }
+}
+
+/* ---------- Regras da sala recolhidas ---------- */
+summary.options-title {
+  cursor: pointer; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 0; list-style: none; user-select: none;
+}
+summary.options-title::-webkit-details-marker { display: none; }
+/* Setinha a rodar quando se abre */
+summary.options-title::before {
+  content: '▸'; display: inline-block; transition: transform .15s; color: var(--gold); font-size: 13px;
+}
+details.options[open] > summary.options-title::before { transform: rotate(90deg); }
+details.options[open] > summary.options-title { margin-bottom: 8px; }
+summary.options-title small {
+  text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 12px;
+  color: rgba(255,255,255,.55); flex: 1 1 100%; padding-left: 20px;
+}
+summary.options-title:hover { color: #fff; }
+/* Frase por baixo do botão principal quando se está sozinho na sala */
+.lobby-wait { font-size: 13px; color: var(--muted); margin-top: 10px; }

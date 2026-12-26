@@ -263,12 +263,52 @@ function showLanding(msg) {
   setupResume();
 }
 
-function join(code) {
+/* ---------------- Espera no arranque ----------------
+   No Render gratuito o servidor adormece e demora até um minuto a acordar.
+   Enquanto isso o socket.io guarda o pedido em fila e a resposta não chega,
+   por isso é preciso dizer à pessoa o que se passa, senão parece avariado. */
+let esperaTimers = [];
+const AVISO_MS = 3500;     // ao fim deste tempo, explica-se que o servidor está a acordar
+const DESISTIR_MS = 75000; // ao fim deste tempo, desiste-se e oferece-se tentar outra vez
+
+function paraEspera() {
+  esperaTimers.forEach(clearTimeout);
+  esperaTimers = [];
+  $('wakeBox').classList.add('hidden');
+  $('wakeText').textContent = '';
+  ['createBtn', 'joinBtn', 'resumeBtn'].forEach((id) => {
+    const b = $(id);
+    b.disabled = false;
+    if (b.dataset.txt) { b.textContent = b.dataset.txt; delete b.dataset.txt; }
+  });
+}
+
+function comecaEspera(botao) {
+  paraEspera();
+  const b = $(botao);
+  b.dataset.txt = b.textContent;
+  b.textContent = 'A entrar…';
+  ['createBtn', 'joinBtn', 'resumeBtn'].forEach((id) => { $(id).disabled = true; });
+  $('joinError').textContent = '';
+  esperaTimers.push(setTimeout(() => {
+    $('wakeBox').classList.remove('hidden');
+    $('wakeText').innerHTML = '<b>O servidor está a acordar.</b> Ele adormece quando ninguém joga há algum tempo, ' +
+      'e a primeira entrada pode demorar até um minuto. Não feches a página — entra sozinho assim que estiver pronto.';
+  }, AVISO_MS));
+  esperaTimers.push(setTimeout(() => {
+    paraEspera();
+    $('joinError').textContent = 'O servidor não respondeu. Verifica a ligação à internet e tenta outra vez.';
+  }, DESISTIR_MS));
+}
+
+function join(code, botao) {
   const name = $('nameInput').value.trim() || (joined && joined.name) || '';
   if (!name) { $('joinError').textContent = 'Escreve o teu nome primeiro.'; $('nameInput').focus(); return; }
   LS.set(nameKey, name);
+  if (!joined) comecaEspera(botao || (code ? 'joinBtn' : 'createBtn'));
   const token = code ? LS.get(tokKey(code)) : null;
   socket.emit('join', { name, code, token, pid: meuPid(), avatar: meuAvatar() }, (res) => {
+    paraEspera();
     if (res.error) {
       if (code && /não existe/.test(res.error)) { LS.del(tokKey(code)); LS.del(lastKey); }
       if (joined) { showLanding(res.error); return; }
@@ -308,7 +348,7 @@ function setupResume() {
   if (!last || Date.now() - last.t > 12 * 3600e3 || !LS.get(tokKey(last.code))) { b.classList.add('hidden'); return; }
   b.textContent = `↩ Voltar à sala ${last.code}`;
   b.classList.remove('hidden');
-  b.onclick = () => { if (!$('nameInput').value.trim()) $('nameInput').value = last.name; join(last.code); };
+  b.onclick = () => { if (!$('nameInput').value.trim()) $('nameInput').value = last.name; join(last.code, 'resumeBtn'); };
 }
 setupResume();
 
@@ -416,6 +456,7 @@ let autoTried = false;
 socket.on('connect', () => {
   $('conn').className = 'conn ok';
   $('conn').querySelector('span').textContent = 'Ligado';
+  $('conn').title = 'Ligado ao servidor';
   if (joined) { join(joined.code); return; }
   // Abriste um link de sala (ou o browser reabriu o separador) e já tens identidade guardada: entra logo
   if (!autoTried) {
@@ -434,7 +475,15 @@ socket.on('kicked', () => {
 socket.on('disconnect', () => {
   $('conn').className = 'conn bad';
   $('conn').querySelector('span').textContent = 'A religar…';
+  $('conn').title = 'Sem ligação ao servidor. A tentar voltar a ligar.';
   toast('Ligação perdida. A tentar voltar a ligar…', 'error', '📡');
+});
+// Enquanto o servidor não responde (a acordar, ou sem rede), a bolinha fica amarela
+socket.on('connect_error', () => {
+  if (socket.connected) return;
+  $('conn').className = 'conn wait';
+  $('conn').querySelector('span').textContent = 'A ligar…';
+  $('conn').title = 'A tentar chegar ao servidor.';
 });
 socket.on('toast', (t) => { toast(t.text, t.kind || 'info'); if (t.kind === 'error') Sound.play('bad'); });
 socket.on('react', ({ i, emoji }) => { if (S) floatReaction(i, emoji); });
@@ -586,9 +635,11 @@ function onStateChange() {
 /* Animações e avisos para cada evento do servidor */
 /* ---------------- Anúncio grande no meio do ecrã ---------------- */
 let anuncioTimer = null;
+let anuncioAte = 0; // até quando o anúncio grande está no ecrã
 // Mostra um cartaz grande durante uns segundos (poderes, pares, coberturas...)
 function anuncio(icone, titulo, sub, cor = '', ms = 2000) {
   const el0 = $('anuncio');
+  anuncioAte = Date.now() + ms;
   clearTimeout(anuncioTimer);
   el0.className = 'anuncio ' + cor;
   el0.innerHTML = `<span class="an-ico">${icone}</span><div><div class="an-tit">${esc(titulo)}</div>` +
@@ -732,6 +783,13 @@ function voosDaJogada(fx) {
   }
 }
 
+// Aviso pequeno ligado a um evento da mesa. Num telemóvel, se o anúncio grande
+// estiver no ecrã, não se mostra: dizia o mesmo e ainda por cima ficava por cima dele.
+function avisoFx(text, kind, icon) {
+  if (window.innerWidth <= 700 && Date.now() < anuncioAte) return;
+  toast(text, kind, icon);
+}
+
 function applyFx() {
   const fx = S.fx;
   if (!fx || fx.id === lastFxId) return;
@@ -772,7 +830,7 @@ function applyFx() {
         fx.kind === 'double' ? 'PAR!' : 'COBERTA!',
         `${S.players[fx.actor] ? S.players[fx.actor].name : ''} ficou com menos uma carta`, 'bom', 1600);
       if (discard) { anim('fx-land', [discard]); setTimeout(() => anim('fx-good', [discard]), 50); }
-      toast(fx.text, 'success', fx.kind === 'snap' ? '⚡' : '🃏');
+      avisoFx(fx.text, 'success', fx.kind === 'snap' ? '⚡' : '🃏');
       break;
     case 'steal': {
       Sound.play('good');
@@ -782,15 +840,15 @@ function applyFx() {
         `${S.players[fx.actor] ? S.players[fx.actor].name : ''} tirou a carta a ${nomeDono}`, 'bom', 2000);
       if (discard) { anim('fx-land', [discard]); setTimeout(() => anim('fx-good', [discard]), 50); }
       anim('fx-swap', cellEls);
-      if (!mine && involvesMe) toast(`${nomeDe(fx.actor)} cobriu com uma carta tua e deu-te outra em troca!`, 'power', '🎯');
-      else toast(fx.text, 'success', '🎯');
+      if (!mine && involvesMe) avisoFx(`${nomeDe(fx.actor)} cobriu com uma carta tua e deu-te outra em troca!`, 'power', '🎯');
+      else avisoFx(fx.text, 'success', '🎯');
       break;
     }
     case 'fail':
       Sound.play('bad');
       anuncio('❌', 'ENGANOU-SE', `${S.players[fx.actor] ? S.players[fx.actor].name : ''} apanha uma carta sem ver`, 'mau', 1800);
       anim('fx-bad', cellEls);
-      toast(fx.text, 'error', '❌');
+      avisoFx(fx.text, 'error', '❌');
       break;
     case 'power': {
       Sound.play('power');
@@ -803,14 +861,14 @@ function applyFx() {
       }[tipo];
       if (txt) anuncio(txt[0], txt[1], txt[2], 'poder', 2200);
       if (discard) anim('fx-land', [discard]);
-      if (!mine) toast(fx.text, 'power', '✨');
+      if (!mine) avisoFx(fx.text, 'power', '✨');
       break;
     }
     case 'peek':
       Sound.play('power');
       anim('fx-flip', cellEls);
       anim('fx-power', cellEls);
-      if (!mine && involvesMe) toast(fx.text.replace('uma carta de ' + nomeDe(S.me), 'uma carta TUA'), 'power', '👁');
+      if (!mine && involvesMe) avisoFx(fx.text.replace('uma carta de ' + nomeDe(S.me), 'uma carta TUA'), 'power', '👁');
       break;
     case 'jswap':
     case 'kswap': {
@@ -822,8 +880,8 @@ function applyFx() {
         fx.kind === 'kswap' ? 'O REI TROCOU!' : 'TROCA ÀS CEGAS',
         `${quem2} ↔ ${nomeOutro}`, 'poder', 2000);
       anim('fx-swap', cellEls);
-      if (!mine && involvesMe) toast(`${nomeDe(fx.actor)} trocou uma carta contigo!`, 'power', '🔀');
-      else if (!mine) toast(fx.text, 'power', fx.kind === 'kswap' ? '👑' : '🔀');
+      if (!mine && involvesMe) avisoFx(`${nomeDe(fx.actor)} trocou uma carta contigo!`, 'power', '🔀');
+      else if (!mine) avisoFx(fx.text, 'power', fx.kind === 'kswap' ? '👑' : '🔀');
       break;
     }
     case 'gringo':
@@ -831,11 +889,11 @@ function applyFx() {
       Sound.play('gringo');
       anuncio('📣', fx.kind === 'auto' ? 'AUTOGRINGO!' : 'GRINGO!',
         `${S.players[fx.actor] ? S.players[fx.actor].name : ''} — última volta para os outros`, 'mau', 2600);
-      toast(fx.text, 'error', '📣');
+      avisoFx(fx.text, 'error', '📣');
       break;
     case 'match':
       Sound.play('end');
-      toast(fx.text, 'gold', '👑');
+      avisoFx(fx.text, 'gold', '👑');
       break;
     case 'end':
       Sound.play('end');
@@ -843,7 +901,7 @@ function applyFx() {
       break;
     case 'start':
       Sound.play('good');
-      toast(fx.text, 'gold', '🃏');
+      avisoFx(fx.text, 'gold', '🃏');
       // Cartas a serem distribuídas, uma a uma
       [...document.querySelectorAll('.hand .card')].forEach((c, k) => {
         c.style.animation = 'none';
@@ -854,15 +912,15 @@ function applyFx() {
       });
       break;
     case 'turn':
-      if (!myTurn()) toast(fx.text, 'info', '▶️');
+      if (!myTurn()) avisoFx(fx.text, 'info', '▶️');
       break;
     case 'join':
     case 'leave':
       Sound.play('click');
-      if (!mine) toast(fx.text, 'info', LOG_ICON[fx.kind]);
+      if (!mine) avisoFx(fx.text, 'info', LOG_ICON[fx.kind]);
       break;
     case 'info':
-      if (!mine) toast(fx.text, 'info');
+      if (!mine) avisoFx(fx.text, 'info');
       break;
   }
 }
@@ -945,18 +1003,42 @@ function renderLobby() {
     p.appendChild(btn('Sentar-me à mesa', () => act('sit'), 'primary lg', s.players.length >= 6));
     if (s.players.length >= 6) p.appendChild(el('p', '', 'A mesa está cheia. Quando alguém sair podes sentar-te.'));
   } else if (s.isHost) {
-    const b = btn(s.players.length < 2 ? 'À espera de mais jogadores (ou junta um bot)…' : `Começar jogo (${s.players.length} jogadores)`,
-      () => act('start'), 'primary lg', s.players.length < 2);
-    p.appendChild(b);
+    // Sozinho na sala, o botão principal era um botão morto ("à espera de mais jogadores").
+    // Agora faz o que desbloqueia a situação: junta um bot e começa.
+    if (s.players.length < 2) {
+      p.appendChild(btn('🤖 Juntar um bot e começar', () => { act('addBot'); setTimeout(() => act('start'), 350); }, 'primary lg'));
+      p.appendChild(el('p', 'lobby-wait', '…ou espera que entre alguém com o código <b>' + esc(s.code) + '</b>.'));
+    } else {
+      p.appendChild(btn(`Começar jogo (${s.players.length} jogadores)`, () => act('start'), 'primary lg'));
+    }
   } else {
     p.appendChild(el('p', '', '⏳ À espera que o anfitrião comece o jogo…'));
   }
 }
 
+// Resumo das regras numa linha, para se ver o essencial sem abrir o painel
+function resumoRegras(s) {
+  const o = s.options;
+  const partes = [o.rounds ? `${o.rounds} ronda${o.rounds === 1 ? '' : 's'}` : 'sem limite de rondas'];
+  if (o.tourney) partes.push(`torneio de ${o.tourney}`);
+  if (o.turnTimer) partes.push(`${o.turnTimer}s por jogada`);
+  partes.push(`bots ${NIVEL_TXT[o.botLevel] || 'normal'}`);
+  if (o.multiCover) partes.push('coberturas repetidas');
+  if (o.autoImmediate) partes.push('acaba ao ficar sem cartas');
+  return partes.join(' · ');
+}
+
 function optionsBox() {
   const s = S;
-  const box = el('div', 'options');
-  box.appendChild(el('div', 'options-title', 'Regras da sala' + (s.isHost ? '' : ' (escolhidas pelo anfitrião)')));
+  // Painel recolhido por omissão: são cinco definições com explicação, e abertas
+  // empurravam o botão de começar para fora do ecrã no telemóvel.
+  // Quem o abre fica com ele aberto nas próximas salas (fica guardado no browser).
+  const box = el('details', 'options');
+  if (LS.get('gringo_regras_abertas') === '1') box.open = true;
+  box.addEventListener('toggle', () => LS.set('gringo_regras_abertas', box.open ? '1' : '0'));
+  const sum = el('summary', 'options-title',
+    `<span>Regras da sala${s.isHost ? '' : ' (escolhidas pelo anfitrião)'}</span><small>${esc(resumoRegras(s))}</small>`);
+  box.appendChild(sum);
   // Número de rondas
   const rr = el('div', 'opt' + (s.isHost ? '' : ' ro'));
   const rbox = el('div');
@@ -1099,6 +1181,11 @@ function renderOpponents() {
   box.innerHTML = '';
   const pend = s.pending;
   const targeting = myPending() && ((pend.type === 'J') || (pend.type === 'K' && pend.stage === 'pick'));
+  // Com 4 ou mais jogadores, no telemóvel os adversários passam a uma linha compacta
+  // (nome à esquerda, cartinhas à direita) para a mesa e a nossa mão caberem no ecrã.
+  // O CSS só liga isto até 700 px de largura; no PC fica tudo como estava.
+  box.classList.toggle('compacta', s.players.length >= 4);
+  box.classList.toggle('a-jogar', s.phase === 'play'); // em jogo, a vez vê-se pela moldura verde
 
   s.players.forEach((p, i) => {
     if (i === s.me) return;
@@ -1385,7 +1472,11 @@ function renderPrompt() {
 
   if (s.phase === 'lobby') {
     icon = '👥';
-    html = `À espera de jogadores <b>(${s.players.length}/6)</b>.` + (s.isHost ? ' Quando estiverem todos, carrega em <b>Começar jogo</b>.' : ' O anfitrião vai começar o jogo.');
+    // Sozinho, a frase tem de apontar para o mesmo que o botão grande faz
+    html = `À espera de jogadores <b>(${s.players.length}/6)</b>.` +
+      (!s.isHost ? ' O anfitrião vai começar o jogo.'
+        : s.players.length < 2 ? ' Manda o link aos teus amigos, ou carrega em <b>Juntar um bot e começar</b> para experimentares já.'
+          : ' Quando estiverem todos, carrega em <b>Começar jogo</b>.');
   } else if (s.phase === 'peek') {
     const seen = visibleCount(me.hand);
     if (me.ready) { icon = '⏳'; html = 'À espera que os outros memorizem as cartas…'; }
@@ -1992,6 +2083,18 @@ function updateTitle() {
     document.title = baseTitle;
   }
 }
+// No telemóvel a barra de cima dobra em duas linhas e a altura varia.
+// Guardar a altura real evita que os avisos fiquem por cima dos botões.
+function mediTopbar() {
+  const h = $('topbar') ? Math.round($('topbar').getBoundingClientRect().height) : 56;
+  document.documentElement.style.setProperty('--topbar-h', h + 'px');
+}
+window.addEventListener('resize', mediTopbar);
+window.addEventListener('orientationchange', () => setTimeout(mediTopbar, 250));
+// A barra também muda de altura ao entrar na sala e ao aparecer a ronda
+if (window.ResizeObserver && $('topbar')) new ResizeObserver(mediTopbar).observe($('topbar'));
+mediTopbar();
+
 document.addEventListener('visibilitychange', () => { if (S) updateTitle(); });
 window.addEventListener('focus', () => { if (S) updateTitle(); });
 // Vibração curta no telemóvel (se o aparelho souber e o jogador quiser).
